@@ -24,6 +24,7 @@ import {
   renderLeftSidebar,
   renderMainWorkspace,
   renderBottomBar,
+  renderCoordinatorReportResults,
   getSelectedCampus,
   getSelectedInstructor,
   getSelectedClass,
@@ -72,7 +73,9 @@ const state = {
     classId: "",
     status: "",
     listType: "",
+    studentName: "",
     q: "",
+    studentNames: [],
     summary: {
       total: 0,
       uniqueStudents: 0,
@@ -315,12 +318,31 @@ async function loadActiveSchedule() {
   }
 }
 
-async function loadCoordinatorReport() {
+let coordReportSeq = 0;
+
+function renderCoordinatorResultsOnly() {
+  const resultsEl = document.getElementById("coordReportResults");
+  if (resultsEl) {
+    resultsEl.innerHTML = renderCoordinatorReportResults(state);
+    els.printSheet.innerHTML = renderPrintSheet(state);
+    const clearBtn = document.getElementById("coordClearStudentBtn");
+    if (clearBtn) {
+      clearBtn.classList.toggle("hidden", !state.coordinatorReport.studentName);
+    }
+    renderHeaderOnly();
+  } else {
+    renderAll();
+  }
+}
+
+async function loadCoordinatorReport({ partial = false } = {}) {
   if (!state.auth.isCoordinator) return;
   const r = state.coordinatorReport;
+  const seq = ++coordReportSeq;
   r.loading = true;
   state.isSyncing = true;
-  renderAll();
+  if (partial) renderCoordinatorResultsOnly();
+  else renderAll();
   try {
     const data = await api.getCoordinatorBookings({
       startDate: r.startDate || state.purgeCutoffDate,
@@ -330,19 +352,25 @@ async function loadCoordinatorReport() {
       classId: r.classId,
       status: r.status,
       listType: r.listType,
+      studentName: r.studentName,
       q: r.q,
     });
+    if (seq !== coordReportSeq) return;
     r.startDate = data.startDate;
     r.endDate = data.endDate;
+    r.studentNames = data.studentNames || [];
     r.summary = data.summary || r.summary;
     r.bookings = data.bookings || [];
     state.lastSyncClock = formatLocalClock();
   } catch (err) {
-    showToast(err.message, "error");
+    if (seq === coordReportSeq) showToast(err.message, "error");
   } finally {
-    r.loading = false;
-    state.isSyncing = false;
-    renderAll();
+    if (seq === coordReportSeq) {
+      r.loading = false;
+      state.isSyncing = false;
+      if (partial) renderCoordinatorResultsOnly();
+      else renderAll();
+    }
   }
 }
 
@@ -507,7 +535,14 @@ function exportCoordinatorCsv() {
       b.notes || "",
     ];
   });
-  const filename = `MTECH-Coordinator-SignUps-${r.startDate}-to-${r.endDate}.csv`;
+  const studentSlug = (r.studentName || "")
+    .trim()
+    .replace(/[^a-zA-Z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  const filename = studentSlug
+    ? `MTECH-Coordinator-SignUps-${studentSlug}-${r.startDate}-to-${r.endDate}.csv`
+    : `MTECH-Coordinator-SignUps-${r.startDate}-to-${r.endDate}.csv`;
   downloadCsvFile(filename, headers, rows);
   showToast(`Exported ${filename}`, "info");
 }
@@ -621,9 +656,30 @@ document.addEventListener("click", async (e) => {
       state.coordinatorReport.classId = "";
       state.coordinatorReport.status = "";
       state.coordinatorReport.listType = "";
+      state.coordinatorReport.studentName = "";
       state.coordinatorReport.q = "";
       await loadCoordinatorReport();
       break;
+
+    case "coord-clear-student-name": {
+      if (!state.auth.isCoordinator) return;
+      state.coordinatorReport.studentName = "";
+      const studentInput = document.getElementById("coordStudentName");
+      if (studentInput) studentInput.value = "";
+      await loadCoordinatorReport({ partial: true });
+      document.getElementById("coordStudentName")?.focus();
+      break;
+    }
+
+    case "coord-pick-student": {
+      if (!state.auth.isCoordinator) return;
+      const picked = target.dataset.studentName || "";
+      state.coordinatorReport.studentName = picked;
+      const studentInput = document.getElementById("coordStudentName");
+      if (studentInput) studentInput.value = picked;
+      await loadCoordinatorReport({ partial: true });
+      break;
+    }
 
     case "export-coordinator-csv":
       exportCoordinatorCsv();
@@ -959,10 +1015,16 @@ document.addEventListener("input", (e) => {
   if (action === "search-bookings") {
     state.searchQuery = e.target.value;
     els.mainWorkspace.innerHTML = renderMainWorkspace(state);
+  } else if (action === "coord-student-search") {
+    state.coordinatorReport.studentName = e.target.value;
+    const clearBtn = document.getElementById("coordClearStudentBtn");
+    if (clearBtn) clearBtn.classList.toggle("hidden", !e.target.value.trim());
+    clearTimeout(coordSearchTimer);
+    coordSearchTimer = setTimeout(() => loadCoordinatorReport({ partial: true }), 220);
   } else if (action === "coord-search-input") {
     state.coordinatorReport.q = e.target.value;
     clearTimeout(coordSearchTimer);
-    coordSearchTimer = setTimeout(() => loadCoordinatorReport(), 280);
+    coordSearchTimer = setTimeout(() => loadCoordinatorReport({ partial: true }), 220);
   }
 });
 

@@ -814,27 +814,19 @@ function renderPortalEntry(state) {
 
 /* ---------------- 4A-3. Program Coordinator 3-Month All Sign-Ups Report ---------------- */
 
-function renderCoordinatorAllSignUps(state) {
+export function renderCoordinatorReportResults(state) {
   const r = state.coordinatorReport;
   const s = r.summary || {};
-
-  const filteredInstructors = r.campusId
-    ? state.instructors.filter((i) => i.campusId === r.campusId)
-    : state.instructors;
-
-  const filteredClasses = filteredInstructors
-    .filter((i) => !r.instructorId || i.id === r.instructorId)
-    .flatMap((i) =>
-      i.classes.map((c) => ({
-        ...c,
-        instructorName: i.name,
-      }))
-    );
+  const studentFilter = (r.studentName || "").trim();
 
   const rowsHtml = r.loading
     ? `<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--text-muted);">Loading 3-month student sign-ups from Cloudflare D1...</td></tr>`
     : (r.bookings || []).length === 0
-    ? `<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--text-muted);">No student sign-ups match the selected filters in this date range.</td></tr>`
+    ? `<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--text-muted);">${
+        studentFilter
+          ? `No sign-ups found for student "<strong>${escapeHtml(studentFilter)}</strong>" in this date range.`
+          : "No student sign-ups match the selected filters in this date range."
+      }</td></tr>`
     : r.bookings
         .map((b) => {
           const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
@@ -855,7 +847,15 @@ function renderCoordinatorAllSignUps(state) {
               </td>
               <td>${slotCell}</td>
               <td class="tabular" style="white-space:nowrap;">${dur} min</td>
-              <td style="font-weight:700;">${escapeHtml(b.studentName)}</td>
+              <td>
+                <button
+                  type="button"
+                  class="coord-student-link"
+                  data-action="coord-pick-student"
+                  data-student-name="${escapeHtml(b.studentName)}"
+                  title="Filter all 3-month sign-ups for ${escapeHtml(b.studentName)}"
+                >${escapeHtml(b.studentName)}</button>
+              </td>
               <td><span class="reason-badge ${reasonClass}">${escapeHtml(reasonText)}</span></td>
               <td style="white-space:nowrap;">${escapeHtml(b.station)}</td>
               <td>
@@ -887,19 +887,6 @@ function renderCoordinatorAllSignUps(state) {
         .join("");
 
   return `
-    <div class="page-header-row">
-      <div class="page-title-wrap">
-        <h1 class="page-title">Program Coordinator — 3-Month All Student Sign-Ups</h1>
-        <span class="page-subtitle tabular">${escapeHtml(r.startDate || state.purgeCutoffDate)} to ${escapeHtml(r.endDate || state.today)} · All 5 Campuses</span>
-      </div>
-      <div class="page-actions">
-        <button type="button" class="btn btn-white" data-action="go-providers">← Campus Schedules</button>
-        <button type="button" class="btn btn-white" data-action="open-share-links">🔗 Share Links &amp; Codes</button>
-        <button type="button" class="btn btn-white" data-action="export-coordinator-csv">⬇ Export CSV</button>
-        <button type="button" class="btn btn-green" data-action="print-coordinator-report">🖨 Print / Save PDF</button>
-      </div>
-    </div>
-
     <div class="kpi-strip">
       <div class="kpi-card">
         <span class="kpi-label">Total Sign-Ups</span>
@@ -931,6 +918,84 @@ function renderCoordinatorAllSignUps(state) {
       </div>
     </div>
 
+    ${
+      studentFilter
+        ? `
+      <div class="coord-active-student-banner">
+        <span>👤 Filtering by student name: <strong>${escapeHtml(studentFilter)}</strong> (${(r.bookings || []).length} sign-up${(r.bookings || []).length === 1 ? "" : "s"} in range)</span>
+        <button type="button" class="btn btn-white btn-sm" data-action="coord-clear-student-name">✕ Show All Students</button>
+      </div>
+    `
+        : ""
+    }
+
+    <section class="ehr-card">
+      <div class="ehr-card-header purple">
+        <div class="ehr-card-title-group">
+          <span class="sec-num-badge">02</span>
+          <span class="ehr-card-title">Student Sign-Up Log (${(r.bookings || []).length} record${(r.bookings || []).length === 1 ? "" : "s"})</span>
+        </div>
+        <span style="font-size:11.5px;color:var(--text-muted);">Click any student name to filter · Rolling 90-day retention</span>
+      </div>
+      <div class="ehr-card-body" style="padding:0;">
+        <div class="coord-table-wrap">
+          <table class="roster-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Campus</th>
+                <th>Instructor &amp; Class</th>
+                <th>Slot / Queue</th>
+                <th>Length</th>
+                <th>Student Name</th>
+                <th>Lab Skill</th>
+                <th>Station</th>
+                <th>Status</th>
+                <th>Notes / No-Show Reason</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function renderCoordinatorAllSignUps(state) {
+  const r = state.coordinatorReport;
+
+  const filteredInstructors = r.campusId
+    ? state.instructors.filter((i) => i.campusId === r.campusId)
+    : state.instructors;
+
+  const filteredClasses = filteredInstructors
+    .filter((i) => !r.instructorId || i.id === r.instructorId)
+    .flatMap((i) =>
+      i.classes.map((c) => ({
+        ...c,
+        instructorName: i.name,
+      }))
+    );
+
+  const studentOptionsHtml = (r.studentNames || [])
+    .map((name) => `<option value="${escapeHtml(name)}"></option>`)
+    .join("");
+
+  return `
+    <div class="page-header-row">
+      <div class="page-title-wrap">
+        <h1 class="page-title">Program Coordinator — 3-Month All Student Sign-Ups</h1>
+        <span class="page-subtitle tabular">${escapeHtml(r.startDate || state.purgeCutoffDate)} to ${escapeHtml(r.endDate || state.today)} · All 5 Campuses</span>
+      </div>
+      <div class="page-actions">
+        <button type="button" class="btn btn-white" data-action="go-providers">← Campus Schedules</button>
+        <button type="button" class="btn btn-white" data-action="open-share-links">🔗 Share Links &amp; Codes</button>
+        <button type="button" class="btn btn-white" data-action="export-coordinator-csv">⬇ Export CSV</button>
+        <button type="button" class="btn btn-green" data-action="print-coordinator-report">🖨 Print / Save PDF</button>
+      </div>
+    </div>
+
     <section class="ehr-card">
       <div class="ehr-card-header">
         <div class="ehr-card-title-group">
@@ -946,6 +1011,32 @@ function renderCoordinatorAllSignUps(state) {
         </div>
       </div>
       <div class="ehr-card-body">
+        <div class="coord-student-search-bar">
+          <div class="form-field" style="margin:0;flex:1;">
+            <label class="form-label" for="coordStudentName">Search by Student Name</label>
+            <div class="coord-student-input-wrap">
+              <span class="coord-student-search-icon" aria-hidden="true">🔍</span>
+              <input
+                id="coordStudentName"
+                type="search"
+                class="form-input coord-student-input"
+                list="coordStudentNamesList"
+                placeholder="Type a student's first or last name to view their sign-ups..."
+                autocomplete="off"
+                value="${escapeHtml(r.studentName || "")}"
+                data-action="coord-student-search"
+              />
+              <datalist id="coordStudentNamesList">${studentOptionsHtml}</datalist>
+              <button
+                id="coordClearStudentBtn"
+                type="button"
+                class="btn btn-white btn-sm ${r.studentName ? "" : "hidden"}"
+                data-action="coord-clear-student-name"
+              >✕ Clear</button>
+            </div>
+          </div>
+        </div>
+
         <div class="coord-filters-grid">
           <div class="form-field" style="margin:0;">
             <label class="form-label" for="coordStartDate">From Date</label>
@@ -1006,43 +1097,16 @@ function renderCoordinatorAllSignUps(state) {
             </select>
           </div>
           <div class="form-field" style="margin:0;">
-            <label class="form-label" for="coordSearch">Search Student / Skill</label>
-            <input id="coordSearch" type="search" class="form-input" placeholder="Name, skill, notes..." value="${escapeHtml(r.q || "")}" data-action="coord-search-input" />
+            <label class="form-label" for="coordSearch">Skill / Notes Keyword</label>
+            <input id="coordSearch" type="search" class="form-input" placeholder="Skill, station, notes..." value="${escapeHtml(r.q || "")}" data-action="coord-search-input" />
           </div>
         </div>
       </div>
     </section>
 
-    <section class="ehr-card">
-      <div class="ehr-card-header purple">
-        <div class="ehr-card-title-group">
-          <span class="sec-num-badge">02</span>
-          <span class="ehr-card-title">Student Sign-Up Log (${(r.bookings || []).length} record${(r.bookings || []).length === 1 ? "" : "s"})</span>
-        </div>
-        <span style="font-size:11.5px;color:var(--text-muted);">Newest date first · Rolling 90-day retention</span>
-      </div>
-      <div class="ehr-card-body" style="padding:0;">
-        <div class="coord-table-wrap">
-          <table class="roster-table">
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Campus</th>
-                <th>Instructor &amp; Class</th>
-                <th>Slot / Queue</th>
-                <th>Length</th>
-                <th>Student Name</th>
-                <th>Lab Skill</th>
-                <th>Station</th>
-                <th>Status</th>
-                <th>Notes / No-Show Reason</th>
-              </tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
-        </div>
-      </div>
-    </section>
+    <div id="coordReportResults" class="coord-results-stack">
+      ${renderCoordinatorReportResults(state)}
+    </div>
   `;
 }
 

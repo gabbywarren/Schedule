@@ -1416,6 +1416,7 @@ async function handleCoordinatorBookings(url, request, env) {
   const classId = url.searchParams.get("classId") || "";
   const status = url.searchParams.get("status") || "";
   const listType = url.searchParams.get("listType") || ""; // "", "regular", "extras"
+  const studentNameQuery = (url.searchParams.get("studentName") || "").trim().toLowerCase();
   const q = (url.searchParams.get("q") || "").trim().toLowerCase();
 
   if (!DATE_RE.test(startDate) || !DATE_RE.test(endDate)) {
@@ -1488,6 +1489,26 @@ async function handleCoordinatorBookings(url, request, env) {
     };
   });
 
+  // Distinct student names in the current date/campus/instructor/class/status scope (for search autocomplete)
+  const studentNameMap = new Map();
+  for (const b of bookings) {
+    const key = normalizeStudentName(b.studentName);
+    if (key && !studentNameMap.has(key)) {
+      studentNameMap.set(key, b.studentName);
+    }
+  }
+  const studentNames = Array.from(studentNameMap.values()).sort((a, b) =>
+    a.localeCompare(b, undefined, { sensitivity: "base" })
+  );
+
+  if (studentNameQuery) {
+    const nameTokens = studentNameQuery.split(/\s+/).filter(Boolean);
+    bookings = bookings.filter((b) => {
+      const lowerName = b.studentName.toLowerCase();
+      return nameTokens.every((tok) => lowerName.includes(tok));
+    });
+  }
+
   if (q) {
     bookings = bookings.filter(
       (b) =>
@@ -1519,6 +1540,7 @@ async function handleCoordinatorBookings(url, request, env) {
     endDate,
     minDate,
     today,
+    studentNames,
     summary,
     bookings,
   });

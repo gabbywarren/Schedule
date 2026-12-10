@@ -1967,6 +1967,79 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
+.coord-student-search-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #ececef;
+}
+
+.coord-student-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.coord-student-search-icon {
+  position: absolute;
+  left: 10px;
+  font-size: 13px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.coord-student-input {
+  padding-left: 30px;
+  font-weight: 600;
+  border-color: #d4a3b0;
+  background: #fffcfd;
+}
+
+.coord-student-input:focus {
+  border-color: var(--mtech-maroon);
+  background: #ffffff;
+}
+
+.coord-results-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.coord-active-student-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #fdf2f5;
+  border: 1px solid #e5a9b8;
+  border-left: 4px solid var(--mtech-maroon);
+  color: var(--mtech-maroon-deep);
+  font-size: 12.5px;
+}
+
+.coord-student-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--mtech-maroon-deep);
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.coord-student-link:hover {
+  text-decoration: underline;
+  color: var(--mtech-maroon);
+}
+
 .coord-filters-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

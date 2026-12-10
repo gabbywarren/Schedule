@@ -1175,8 +1175,10 @@ export function renderPrintSheet(state) {
 
       <div class="print-meta-grid">
         <div><span class="print-meta-label">Date Range</span><strong>${escapeHtml(r.startDate)} – ${escapeHtml(r.endDate)}</strong></div>
-        <div><span class="print-meta-label">Total Sign-Ups</span><strong>${s.total || 0} (${s.uniqueStudents || 0} students)</strong></div>
-        <div><span class="print-meta-label">Completed</span><strong>${s.completedCount || 0}</strong></div>
+        <div><span class="print-meta-label">${r.studentName ? "Student Filter" : "Total Sign-Ups"}</span><strong>${
+          r.studentName ? escapeHtml(r.studentName) : `${s.total || 0} (${s.uniqueStudents || 0} students)`
+        }</strong></div>
+        <div><span class="print-meta-label">Completed</span><strong>${s.completedCount || 0} / ${s.total || 0}</strong></div>
         <div><span class="print-meta-label">Extras Queue</span><strong>${s.extrasCount || 0}</strong></div>
       </div>
 
