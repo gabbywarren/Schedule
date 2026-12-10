@@ -72,6 +72,17 @@ const VISIT_REASONS = Object.freeze([
   "Other",
 ]);
 
+const MEETING_TOPICS = Object.freeze([
+  "1-on-1 Check-In",
+  "Procedure / Skill Review",
+  "Grades / Progress Review",
+  "Make-Up / Attendance Discussion",
+  "Externship / Clinical Prep",
+  "Other",
+]);
+
+const MEETING_STATION = "Instructor Desk / Office";
+
 const STATIONS = Object.freeze(["Exam Room 1", "Exam Room 2", "Phlebotomy Chair"]);
 const EXTRA_STATIONS = Object.freeze(["First Available", "Exam Room 1", "Exam Room 2", "Phlebotomy Chair"]);
 const STATUSES = Object.freeze(["Scheduled", "Checked In", "Completed", "No-Show"]);
@@ -513,14 +524,14 @@ async function maybeTriggerDailyPurge(env, today) {
 
 async function validateBookingRules(
   env,
-  { cls, date, timeSlot, durationMinutes, station, studentName, isExtra, excludeBookingId = null }
+  { cls, date, timeSlot, durationMinutes, station, studentName, isExtra, isMeeting = false, excludeBookingId = null }
 ) {
   const [blocksRes, bookingsRes, settingsMap] = await Promise.all([
     env.DB.prepare("SELECT id, time_slot, reason FROM blocked_times WHERE class_id = ? AND date = ?")
       .bind(cls.id, date)
       .all(),
     env.DB.prepare(
-      "SELECT id, time_slot, duration_minutes, station, student_name, visit_reason, status, is_extra FROM bookings WHERE class_id = ? AND date = ?"
+      "SELECT id, time_slot, duration_minutes, station, student_name, visit_reason, status, is_extra, is_meeting FROM bookings WHERE class_id = ? AND date = ?"
     )
       .bind(cls.id, date)
       .all(),
@@ -539,10 +550,52 @@ async function validateBookingRules(
 
   const allExisting = (bookingsRes.results || []).filter((b) => b.id !== excludeBookingId);
   const { stationsPerSlot } = getPublicSettings(settingsMap);
+  const normTarget = normalizeStudentName(studentName);
+
+  // Separate rules for Meet with Instructor (1-on-1) — kept completely separate from lab procedures
+  if (isMeeting) {
+    const meetingBookings = allExisting.filter((b) => Boolean(b.is_meeting));
+    const activeMeeting = meetingBookings.find(
+      (b) => normalizeStudentName(b.student_name) === normTarget && b.status !== "Completed"
+    );
+    if (activeMeeting) {
+      return {
+        ok: false,
+        status: 409,
+        error: `${studentName} already has an active instructor meeting at ${formatTime12h(activeMeeting.time_slot)} (${activeMeeting.visit_reason} — ${activeMeeting.status}). Complete, reschedule, or cancel that meeting before scheduling another.`,
+      };
+    }
+
+    const covered = getCoveredSlots(timeSlot, durationMinutes);
+    for (const slot of covered) {
+      const slotBlock = blocks.find((b) => b.time_slot === slot);
+      if (slotBlock) {
+        return {
+          ok: false,
+          status: 409,
+          error: `The ${formatTime12h(slot)} time slot is blocked (${slotBlock.reason}).`,
+        };
+      }
+      const overlappingMeeting = meetingBookings.find((b) =>
+        getCoveredSlots(b.time_slot, b.duration_minutes || 10).includes(slot)
+      );
+      if (overlappingMeeting) {
+        return {
+          ok: false,
+          status: 409,
+          error: `The instructor already has a 1-on-1 meeting scheduled during ${formatTime12h(slot)}. Please select another open meeting time.`,
+        };
+      }
+    }
+
+    return { ok: true };
+  }
+
+  // Lab procedure bookings only (exclude instructor meetings so meetings never block lab slots or the 1-procedure gate)
+  const labBookings = allExisting.filter((b) => !b.is_meeting);
 
   // 1. Strict single-active-procedure completion gate per student per class day
-  const normTarget = normalizeStudentName(studentName);
-  const studentBookings = allExisting.filter(
+  const studentBookings = labBookings.filter(
     (b) => normalizeStudentName(b.student_name) === normTarget
   );
   const activeIncomplete = studentBookings.find((b) => b.status !== "Completed");
@@ -563,7 +616,7 @@ async function validateBookingRules(
   }
 
   // 2. Extras Queue specific rule
-  const regularBookings = allExisting.filter((b) => !b.is_extra);
+  const regularBookings = labBookings.filter((b) => !b.is_extra);
   if (isExtra) {
     const hasCompletedFirst = studentBookings.some((b) => b.status === "Completed");
     if (!hasCompletedFirst) {
@@ -683,6 +736,8 @@ async function handleBootstrap(request, env) {
     },
     meta: {
       visitReasons: VISIT_REASONS,
+      meetingTopics: MEETING_TOPICS,
+      meetingStation: MEETING_STATION,
       stations: STATIONS,
       extraStations: EXTRA_STATIONS,
       statuses: STATUSES,
@@ -842,12 +897,12 @@ async function handleAvailability(url, request, env) {
   const [bookingsRes, blocksRes, settingsMap] = await Promise.all([
     access.role === "instructor"
       ? env.DB.prepare(
-          "SELECT class_id, time_slot, duration_minutes, status, is_extra FROM bookings WHERE instructor_id = ? AND date = ?"
+          "SELECT class_id, time_slot, duration_minutes, status, is_extra, is_meeting FROM bookings WHERE instructor_id = ? AND date = ?"
         )
           .bind(access.instructorId, date)
           .all()
       : env.DB.prepare(
-          "SELECT class_id, time_slot, duration_minutes, status, is_extra FROM bookings WHERE campus_id = ? AND date = ?"
+          "SELECT class_id, time_slot, duration_minutes, status, is_extra, is_meeting FROM bookings WHERE campus_id = ? AND date = ?"
         )
           .bind(campusId, date)
           .all(),
@@ -877,6 +932,7 @@ async function handleAvailability(url, request, env) {
       instructorId: cls.instructorId,
       bookedCount: 0,
       extraCount: 0,
+      meetingCount: 0,
       bookedUnitCount: 0,
       checkedInCount: 0,
       completedCount: 0,
@@ -890,7 +946,9 @@ async function handleAvailability(url, request, env) {
   for (const row of bookingsRes.results || []) {
     const entry = byClass[row.class_id];
     if (!entry) continue;
-    if (row.is_extra) {
+    if (row.is_meeting) {
+      entry.meetingCount += 1;
+    } else if (row.is_extra) {
       entry.extraCount += 1;
     } else {
       entry.bookedCount += 1;
@@ -943,11 +1001,11 @@ async function handleGetSchedule(url, request, env) {
 
   const [bookingsRes, blocksRes, settingsMap] = await Promise.all([
     env.DB.prepare(
-      `SELECT id, campus_id, instructor_id, class_id, date, time_slot, duration_minutes, is_extra,
+      `SELECT id, campus_id, instructor_id, class_id, date, time_slot, duration_minutes, is_extra, is_meeting,
               student_name, visit_reason, custom_reason, station, status, no_show_reason, notes, created_at, updated_at
        FROM bookings
        WHERE class_id = ? AND date >= ? AND date <= ?
-       ORDER BY date ASC, is_extra ASC, time_slot ASC, created_at ASC`
+       ORDER BY date ASC, is_meeting ASC, is_extra ASC, time_slot ASC, created_at ASC`
     )
       .bind(classId, startDate, endDate)
       .all(),
@@ -971,6 +1029,7 @@ async function handleGetSchedule(url, request, env) {
     timeSlot: b.time_slot,
     durationMinutes: Number(b.duration_minutes) === 20 ? 20 : 10,
     isExtra: Boolean(b.is_extra),
+    isMeeting: Boolean(b.is_meeting),
     studentName: b.student_name,
     visitReason: b.visit_reason,
     customReason: b.custom_reason,
@@ -1016,6 +1075,7 @@ async function handleCreateBooking(request, env) {
     timeSlot: rawTimeSlot = "",
     durationMinutes: rawDuration = 10,
     isExtra: rawIsExtra = false,
+    isMeeting: rawIsMeeting = false,
     studentName,
     visitReason,
     customReason = "",
@@ -1036,7 +1096,8 @@ async function handleCreateBooking(request, env) {
     );
   }
 
-  const isExtra = Boolean(rawIsExtra);
+  const isMeeting = Boolean(rawIsMeeting);
+  const isExtra = isMeeting ? false : Boolean(rawIsExtra);
   const durationMinutes = Number(rawDuration);
   if (!ALLOWED_DURATIONS.includes(durationMinutes)) {
     return errorResponse("Appointment duration must be 10 minutes or 20 minutes.");
@@ -1046,7 +1107,7 @@ async function handleCreateBooking(request, env) {
   if (!isExtra && !isValidSlotForClass(cls, timeSlot, durationMinutes)) {
     if (durationMinutes === 20 && isValidSlotForClass(cls, timeSlot, 10)) {
       return errorResponse(
-        `A 20-minute appointment starting at ${formatTime12h(timeSlot)} extends past class end (${formatTime12h(cls.endTime)}). Select a 10-minute slot or an earlier start time.`
+        `A 20-minute ${isMeeting ? "meeting" : "appointment"} starting at ${formatTime12h(timeSlot)} extends past class end (${formatTime12h(cls.endTime)}). Select a 10-minute slot or an earlier start time.`
       );
     }
     return errorResponse("Selected time slot is outside this class session.");
@@ -1056,12 +1117,19 @@ async function handleCreateBooking(request, env) {
   if (!trimmedName || trimmedName.length > 120) {
     return errorResponse("Please enter the student's full name.");
   }
-  if (!VISIT_REASONS.includes(visitReason)) {
-    return errorResponse("Please select a valid Lab Skill / Visit Reason.");
+  const allowedReasons = isMeeting ? MEETING_TOPICS : VISIT_REASONS;
+  if (!allowedReasons.includes(visitReason)) {
+    return errorResponse(
+      isMeeting ? "Please select a valid Meeting Topic." : "Please select a valid Lab Skill / Visit Reason."
+    );
   }
 
-  const station = isExtra ? (rawStation || "First Available") : rawStation;
-  const allowedStationList = isExtra ? EXTRA_STATIONS : STATIONS;
+  const station = isMeeting
+    ? MEETING_STATION
+    : isExtra
+    ? rawStation || "First Available"
+    : rawStation;
+  const allowedStationList = isMeeting ? [MEETING_STATION] : isExtra ? EXTRA_STATIONS : STATIONS;
   if (!allowedStationList.includes(station)) {
     return errorResponse("Please select a valid Station / Exam Room.");
   }
@@ -1077,6 +1145,7 @@ async function handleCreateBooking(request, env) {
     station,
     studentName: trimmedName,
     isExtra,
+    isMeeting,
   });
   if (!check.ok) {
     return errorResponse(check.error, check.status);
@@ -1087,9 +1156,9 @@ async function handleCreateBooking(request, env) {
   try {
     await env.DB.prepare(
       `INSERT INTO bookings (
-        id, campus_id, instructor_id, class_id, date, time_slot, duration_minutes, is_extra,
+        id, campus_id, instructor_id, class_id, date, time_slot, duration_minutes, is_extra, is_meeting,
         student_name, visit_reason, custom_reason, station, status, notes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Scheduled', ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Scheduled', ?, ?, ?)`
     )
       .bind(
         id,
@@ -1100,6 +1169,7 @@ async function handleCreateBooking(request, env) {
         timeSlot,
         durationMinutes,
         isExtra ? 1 : 0,
+        isMeeting ? 1 : 0,
         trimmedName,
         visitReason,
         trimmedCustom,
@@ -1118,7 +1188,7 @@ async function handleCreateBooking(request, env) {
 
   console.log(
     JSON.stringify({
-      message: isExtra ? "extra_signup_created" : "booking_created",
+      message: isMeeting ? "instructor_meeting_created" : isExtra ? "extra_signup_created" : "booking_created",
       bookingId: id,
       campusId: cls.campusId,
       classId: cls.id,
@@ -1126,6 +1196,7 @@ async function handleCreateBooking(request, env) {
       timeSlot,
       durationMinutes,
       isExtra,
+      isMeeting,
       station,
     })
   );
@@ -1141,6 +1212,7 @@ async function handleCreateBooking(request, env) {
         timeSlot,
         durationMinutes,
         isExtra,
+        isMeeting,
         studentName: trimmedName,
         visitReason,
         customReason: trimmedCustom,
@@ -1174,7 +1246,8 @@ async function handleUpdateBooking(bookingId, request, env) {
     return errorResponse("Access denied: target class is outside your scope.", 403);
   }
 
-  const isExtra = body.isExtra !== undefined ? Boolean(body.isExtra) : Boolean(existing.is_extra);
+  const isMeeting = body.isMeeting !== undefined ? Boolean(body.isMeeting) : Boolean(existing.is_meeting);
+  const isExtra = isMeeting ? false : body.isExtra !== undefined ? Boolean(body.isExtra) : Boolean(existing.is_extra);
   const date = body.date || existing.date;
   const timeSlot = isExtra ? "EXTRA" : (body.timeSlot || existing.time_slot);
   const durationMinutes = Number(body.durationMinutes ?? existing.duration_minutes ?? 10);
@@ -1182,7 +1255,7 @@ async function handleUpdateBooking(bookingId, request, env) {
   const visitReason = body.visitReason || existing.visit_reason;
   const customReason =
     visitReason === "Other" ? String(body.customReason ?? existing.custom_reason).trim().slice(0, 120) : "";
-  const station = body.station || existing.station;
+  const station = isMeeting ? MEETING_STATION : body.station || existing.station;
   const notes = String(body.notes ?? existing.notes).trim().slice(0, 500);
 
   const today = getDenverToday();
@@ -1197,14 +1270,17 @@ async function handleUpdateBooking(bookingId, request, env) {
   if (!isExtra && !isValidSlotForClass(cls, timeSlot, durationMinutes)) {
     if (durationMinutes === 20 && isValidSlotForClass(cls, timeSlot, 10)) {
       return errorResponse(
-        `A 20-minute appointment starting at ${formatTime12h(timeSlot)} extends past class end (${formatTime12h(cls.endTime)}).`
+        `A 20-minute ${isMeeting ? "meeting" : "appointment"} starting at ${formatTime12h(timeSlot)} extends past class end (${formatTime12h(cls.endTime)}).`
       );
     }
     return errorResponse("Selected time slot is outside this class session.");
   }
   if (!studentName || studentName.length > 120) return errorResponse("Student full name is required.");
-  if (!VISIT_REASONS.includes(visitReason)) return errorResponse("Invalid Lab Skill / Visit Reason.");
-  const allowedStationList = isExtra ? EXTRA_STATIONS : STATIONS;
+  const allowedReasons = isMeeting ? MEETING_TOPICS : VISIT_REASONS;
+  if (!allowedReasons.includes(visitReason)) {
+    return errorResponse(isMeeting ? "Invalid Meeting Topic." : "Invalid Lab Skill / Visit Reason.");
+  }
+  const allowedStationList = isMeeting ? [MEETING_STATION] : isExtra ? EXTRA_STATIONS : STATIONS;
   if (!allowedStationList.includes(station)) return errorResponse("Invalid Station / Exam Room.");
 
   const check = await validateBookingRules(env, {
@@ -1215,6 +1291,7 @@ async function handleUpdateBooking(bookingId, request, env) {
     station,
     studentName,
     isExtra,
+    isMeeting,
     excludeBookingId: bookingId,
   });
   if (!check.ok) {
@@ -1225,7 +1302,7 @@ async function handleUpdateBooking(bookingId, request, env) {
   try {
     await env.DB.prepare(
       `UPDATE bookings
-       SET campus_id = ?, instructor_id = ?, class_id = ?, date = ?, time_slot = ?, duration_minutes = ?, is_extra = ?,
+       SET campus_id = ?, instructor_id = ?, class_id = ?, date = ?, time_slot = ?, duration_minutes = ?, is_extra = ?, is_meeting = ?,
            student_name = ?, visit_reason = ?, custom_reason = ?, station = ?, notes = ?, updated_at = ?
        WHERE id = ?`
     )
@@ -1237,6 +1314,7 @@ async function handleUpdateBooking(bookingId, request, env) {
         timeSlot,
         durationMinutes,
         isExtra ? 1 : 0,
+        isMeeting ? 1 : 0,
         studentName,
         visitReason,
         customReason,
@@ -1263,6 +1341,7 @@ async function handleUpdateBooking(bookingId, request, env) {
       timeSlot,
       durationMinutes,
       isExtra,
+      isMeeting,
       studentName,
       visitReason,
       customReason,
@@ -1444,19 +1523,21 @@ async function handleCoordinatorBookings(url, request, env) {
     params.push(status);
   }
   if (listType === "regular") {
-    whereParts.push("b.is_extra = 0");
+    whereParts.push("b.is_extra = 0 AND b.is_meeting = 0");
   } else if (listType === "extras") {
     whereParts.push("b.is_extra = 1");
+  } else if (listType === "meetings") {
+    whereParts.push("b.is_meeting = 1");
   }
 
   const sql = `
-    SELECT b.id, b.campus_id, b.instructor_id, b.class_id, b.date, b.time_slot, b.duration_minutes, b.is_extra,
+    SELECT b.id, b.campus_id, b.instructor_id, b.class_id, b.date, b.time_slot, b.duration_minutes, b.is_extra, b.is_meeting,
            b.student_name, b.visit_reason, b.custom_reason, b.station, b.status, b.no_show_reason, b.notes, b.created_at, b.updated_at,
            i.name AS instructor_name
     FROM bookings b
     LEFT JOIN instructors i ON i.id = b.instructor_id
     WHERE ${whereParts.join(" AND ")}
-    ORDER BY b.date DESC, b.campus_id ASC, b.instructor_id ASC, b.is_extra ASC, b.time_slot ASC, b.created_at ASC
+    ORDER BY b.date DESC, b.campus_id ASC, b.instructor_id ASC, b.is_meeting ASC, b.is_extra ASC, b.time_slot ASC, b.created_at ASC
     LIMIT 5000
   `;
 
@@ -1477,6 +1558,7 @@ async function handleCoordinatorBookings(url, request, env) {
       timeSlot: b.time_slot,
       durationMinutes: Number(b.duration_minutes) === 20 ? 20 : 10,
       isExtra: Boolean(b.is_extra),
+      isMeeting: Boolean(b.is_meeting),
       studentName: b.student_name,
       visitReason: b.visit_reason,
       customReason: b.custom_reason,
@@ -1527,8 +1609,9 @@ async function handleCoordinatorBookings(url, request, env) {
   const summary = {
     total: bookings.length,
     uniqueStudents,
-    regularCount: bookings.filter((b) => !b.isExtra).length,
+    regularCount: bookings.filter((b) => !b.isExtra && !b.isMeeting).length,
     extrasCount: bookings.filter((b) => b.isExtra).length,
+    meetingsCount: bookings.filter((b) => b.isMeeting).length,
     scheduledCount: bookings.filter((b) => b.status === "Scheduled").length,
     checkedInCount: bookings.filter((b) => b.status === "Checked In").length,
     completedCount: bookings.filter((b) => b.status === "Completed").length,

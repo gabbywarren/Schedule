@@ -5,6 +5,8 @@
 
 import {
   VISIT_REASONS,
+  MEETING_TOPICS,
+  MEETING_STATION,
   STATIONS,
   EXTRA_STATIONS,
   BLOCK_REASONS,
@@ -41,13 +43,18 @@ export function renderIntakeDrawer(state) {
   if (!inst || !cls) return "";
   const campus = getSelectedCampus(state);
 
-  const isExtra = Boolean(d.isExtra);
+  const isMeeting = Boolean(d.isMeeting);
+  const isExtra = isMeeting ? false : Boolean(d.isExtra);
   const slots = generateClassSlots(cls);
   const selectedSlot = isExtra ? "EXTRA" : (d.timeSlot || slots[0]?.timeSlot || cls.startTime);
   const selectedDate = state.today; // Strictly same-day booking!
 
   const dayBookings = state.bookings.filter(
-    (b) => b.classId === cls.id && b.date === selectedDate && !b.isExtra && b.id !== d.editingId
+    (b) =>
+      b.classId === cls.id &&
+      b.date === selectedDate &&
+      (isMeeting ? Boolean(b.isMeeting) : !b.isExtra && !b.isMeeting) &&
+      b.id !== d.editingId
   );
   const dayExtrasCount = state.bookings.filter(
     (b) => b.classId === cls.id && b.date === selectedDate && b.isExtra
@@ -62,11 +69,12 @@ export function renderIntakeDrawer(state) {
       getCoveredSlots(b.timeSlot, b.durationMinutes || 10).includes(slotHHMM)
     );
     const takenStations = new Set(overlapping.map((b) => b.station));
+    const slotCap = isMeeting ? 1 : state.settings.stationsPerSlot;
     return {
       isBlocked,
       count: overlapping.length,
       takenStations,
-      isFull: overlapping.length >= state.settings.stationsPerSlot,
+      isFull: overlapping.length >= slotCap,
     };
   }
 
@@ -103,29 +111,39 @@ export function renderIntakeDrawer(state) {
     slotOptions = slots
       .map((s) => {
         const occ = getSlotOccupancy(s.timeSlot);
+        const slotCap = isMeeting ? 1 : state.settings.stationsPerSlot;
         const suffix = occ.isBlocked
           ? " — BLOCKED"
           : occ.isFull
-          ? " — FULL"
-          : ` (${state.settings.stationsPerSlot - occ.count} open)`;
-        return `<option value="${escapeHtml(s.timeSlot)}" ${s.timeSlot === selectedSlot ? "selected" : ""} ${occ.isBlocked ? "disabled" : ""}>${escapeHtml(s.startLabel)}${suffix}</option>`;
+          ? isMeeting
+            ? " — BOOKED"
+            : " — FULL"
+          : isMeeting
+          ? " (Open)"
+          : ` (${slotCap - occ.count} open)`;
+        return `<option value="${escapeHtml(s.timeSlot)}" ${s.timeSlot === selectedSlot ? "selected" : ""} ${occ.isBlocked || (isMeeting && occ.isFull) ? "disabled" : ""}>${escapeHtml(s.startLabel)}${suffix}</option>`;
       })
       .join("");
 
     previewRange = formatSlotRange(selectedSlot, durationMinutes);
   }
 
-  const stationList = isExtra ? EXTRA_STATIONS : STATIONS;
-  let chosenStation = d.station;
-  if (!chosenStation || !stationList.includes(chosenStation) || (!isExtra && occupiedStations.has(chosenStation))) {
+  const stationList = isMeeting ? [MEETING_STATION] : isExtra ? EXTRA_STATIONS : STATIONS;
+  let chosenStation = isMeeting ? MEETING_STATION : d.station;
+  if (!isMeeting && (!chosenStation || !stationList.includes(chosenStation) || (!isExtra && occupiedStations.has(chosenStation)))) {
     chosenStation = stationList.find((st) => isExtra || !occupiedStations.has(st)) || stationList[0];
   }
 
+  const reasonList = isMeeting ? MEETING_TOPICS : VISIT_REASONS;
   const suggested = d.visitReason ? getSuggestedDuration(d.visitReason) : null;
   const isEditing = Boolean(d.editingId);
   const nextQueuePos = dayExtrasCount + 1;
 
-  const drawerTitle = isExtra
+  const drawerTitle = isMeeting
+    ? isEditing
+      ? "Reschedule Instructor Meeting"
+      : "Schedule Meeting with Instructor"
+    : isExtra
     ? isEditing
       ? "Edit Extras Sign-Up"
       : "Join Extras Sign-Up Queue"
@@ -135,6 +153,10 @@ export function renderIntakeDrawer(state) {
 
   const submitLabel = d.submitting
     ? "Saving..."
+    : isMeeting
+    ? isEditing
+      ? "✓ Save Meeting Time"
+      : `✓ Schedule Meeting (${durationMinutes} min)`
     : isExtra
     ? isEditing
       ? "✓ Save Extras Entry"
@@ -159,13 +181,21 @@ export function renderIntakeDrawer(state) {
         <div class="ehr-card-header">
           <div class="ehr-card-title-group">
             <span class="sec-num-badge">01</span>
-            <span class="ehr-card-title">${isExtra ? "Student &amp; Extras Standby Details" : "Student &amp; Same-Day Slot Details"}</span>
+            <span class="ehr-card-title">${isMeeting ? "Student &amp; 1-on-1 Meeting Time" : isExtra ? "Student &amp; Extras Standby Details" : "Student &amp; Same-Day Slot Details"}</span>
           </div>
           <span style="font-size:11.5px;color:#dc2626;font-weight:700;">* Required fields</span>
         </div>
         <div class="ehr-card-body">
           ${
-            isExtra
+            isMeeting
+              ? `
+            <div class="info-banner meeting-banner" style="margin-bottom:10px;">
+              <div>
+                <strong>Separate from Lab Slots:</strong> Students may sign up for <strong>1 instructor meeting</strong> today in addition to their scheduled clinical lab procedure.
+              </div>
+            </div>
+          `
+              : isExtra
               ? `
             <div class="info-banner" style="margin-bottom:10px;">
               <div>
@@ -189,7 +219,9 @@ export function renderIntakeDrawer(state) {
               value="${escapeHtml(d.studentName || "")}"
             />
             ${
-              !isExtra
+              isMeeting
+                ? `<span class="form-help">1 active instructor meeting per student (does not block your lab procedure slot).</span>`
+                : !isExtra
                 ? `<span class="form-help">1 active procedure per student — first procedure must be Completed before booking another or joining Extras.</span>`
                 : `<span class="form-help">Enter the same full name used on your completed first procedure.</span>`
             }
@@ -246,7 +278,7 @@ export function renderIntakeDrawer(state) {
                   data-action="drawer-duration-change"
                 />
                 <span>⏱ 10 Minutes</span>
-                <span style="font-size:10.5px;font-weight:500;color:var(--text-muted);">Quick procedure (1 block)</span>
+                <span style="font-size:10.5px;font-weight:500;color:var(--text-muted);">${isMeeting ? "Quick check-in (1 block)" : "Quick procedure (1 block)"}</span>
               </label>
 
               <label class="station-option ${durationMinutes === 20 ? "selected" : ""} ${!canBook20 ? "occupied" : ""}">
@@ -260,37 +292,50 @@ export function renderIntakeDrawer(state) {
                 />
                 <span>⏱ 20 Minutes</span>
                 <span style="font-size:10.5px;font-weight:500;color:${!canBook20 ? "#b91c1c" : "var(--text-muted)"};">
-                  ${!canBook20 ? escapeHtml(durationDisabledReason) : "Extended procedure (2 blocks)"}
+                  ${!canBook20 ? escapeHtml(durationDisabledReason) : isMeeting ? "Extended advising (2 blocks)" : "Extended procedure (2 blocks)"}
                 </span>
               </label>
             </div>
           </div>
 
-          <div class="form-field">
-            <label class="form-label">${isExtra ? "Preferred Station / Exam Room" : "Station / Exam Room"} <span class="req-star">*</span></label>
-            <div class="station-radio-grid ${isExtra ? "four-col" : ""}">
-              ${stationList.map((st) => {
-                const occ = !isExtra && occupiedStations.has(st);
-                const sel = !occ && st === chosenStation;
-                return `
-                  <label class="station-option ${sel ? "selected" : ""} ${occ ? "occupied" : ""}">
-                    <input
-                      type="radio"
-                      name="station"
-                      value="${escapeHtml(st)}"
-                      ${sel ? "checked" : ""}
-                      ${occ ? "disabled" : ""}
-                      data-action="drawer-field-change"
-                    />
-                    <span>${escapeHtml(st)}</span>
-                    <span style="font-size:10.5px;font-weight:600;color:${occ ? "#b91c1c" : "#15803d"};">
-                      ${isExtra ? "Standby" : occ ? "Occupied" : "Available"}
-                    </span>
-                  </label>
-                `;
-              }).join("")}
+          ${
+            isMeeting
+              ? `
+            <div class="form-field">
+              <label class="form-label">Meeting Location</label>
+              <input type="hidden" name="station" value="${escapeHtml(MEETING_STATION)}" />
+              <div class="same-day-readonly-box">💬 ${escapeHtml(MEETING_STATION)} · ${escapeHtml(inst.name)}</div>
+              <span class="form-help">Does not occupy clinical exam rooms or phlebotomy stations</span>
             </div>
-          </div>
+          `
+              : `
+            <div class="form-field">
+              <label class="form-label">${isExtra ? "Preferred Station / Exam Room" : "Station / Exam Room"} <span class="req-star">*</span></label>
+              <div class="station-radio-grid ${isExtra ? "four-col" : ""}">
+                ${stationList.map((st) => {
+                  const occ = !isExtra && occupiedStations.has(st);
+                  const sel = !occ && st === chosenStation;
+                  return `
+                    <label class="station-option ${sel ? "selected" : ""} ${occ ? "occupied" : ""}">
+                      <input
+                        type="radio"
+                        name="station"
+                        value="${escapeHtml(st)}"
+                        ${sel ? "checked" : ""}
+                        ${occ ? "disabled" : ""}
+                        data-action="drawer-field-change"
+                      />
+                      <span>${escapeHtml(st)}</span>
+                      <span style="font-size:10.5px;font-weight:600;color:${occ ? "#b91c1c" : "#15803d"};">
+                        ${isExtra ? "Standby" : occ ? "Occupied" : "Available"}
+                      </span>
+                    </label>
+                  `;
+                }).join("")}
+              </div>
+            </div>
+          `
+          }
         </div>
       </div>
 
@@ -298,13 +343,13 @@ export function renderIntakeDrawer(state) {
         <div class="ehr-card-header purple">
           <div class="ehr-card-title-group">
             <span class="sec-num-badge">02</span>
-            <span class="ehr-card-title">Lab Skill &amp; Clinical Notes</span>
+            <span class="ehr-card-title">${isMeeting ? "Meeting Topic &amp; Discussion Notes" : "Lab Skill &amp; Clinical Notes"}</span>
           </div>
-          <span style="font-size:11.5px;color:#3f3f46;font-weight:600;">Intake Reason</span>
+          <span style="font-size:11.5px;color:#3f3f46;font-weight:600;">${isMeeting ? "1-on-1 Topic" : "Intake Reason"}</span>
         </div>
         <div class="ehr-card-body">
           <div class="form-field">
-            <label class="form-label" for="intakeVisitReason">Lab Skill / Visit Reason <span class="req-star">*</span></label>
+            <label class="form-label" for="intakeVisitReason">${isMeeting ? "Meeting Topic" : "Lab Skill / Visit Reason"} <span class="req-star">*</span></label>
             <select
               id="intakeVisitReason"
               name="visitReason"
@@ -312,8 +357,8 @@ export function renderIntakeDrawer(state) {
               required
               data-action="drawer-reason-change"
             >
-              <option value="">— Select clinical skill —</option>
-              ${VISIT_REASONS.map((r) => {
+              <option value="">${isMeeting ? "— Select meeting topic —" : "— Select clinical skill —"}</option>
+              ${reasonList.map((r) => {
                 const typ = getSuggestedDuration(r);
                 return `<option value="${escapeHtml(r)}" ${r === d.visitReason ? "selected" : ""}>${escapeHtml(r)} (${typ} min typical)</option>`;
               }).join("")}
@@ -324,14 +369,14 @@ export function renderIntakeDrawer(state) {
             d.visitReason === "Other"
               ? `
             <div class="form-field">
-              <label class="form-label" for="intakeCustomReason">Specify Other Lab Skill</label>
+              <label class="form-label" for="intakeCustomReason">${isMeeting ? "Specify Meeting Topic" : "Specify Other Lab Skill"}</label>
               <input
                 id="intakeCustomReason"
                 name="customReason"
                 type="text"
                 class="form-input"
                 maxlength="120"
-                placeholder="e.g., Ear Lavage / Snellen Vision Screening"
+                placeholder="${isMeeting ? "e.g., Clinical rotation questions or exam review" : "e.g., Ear Lavage / Snellen Vision Screening"}"
                 value="${escapeHtml(d.customReason || "")}"
               />
             </div>
@@ -340,13 +385,13 @@ export function renderIntakeDrawer(state) {
           }
 
           <div class="form-field">
-            <label class="form-label" for="intakeNotes">Optional Notes for Instructor or Lab Assistant</label>
+            <label class="form-label" for="intakeNotes">${isMeeting ? "Optional Notes — What would you like to discuss?" : "Optional Notes for Instructor or Lab Assistant"}</label>
             <textarea
               id="intakeNotes"
               name="notes"
               class="form-textarea"
               maxlength="500"
-              placeholder="e.g., Need partner for blood draw practice, or ready for final skills check-off..."
+              placeholder="${isMeeting ? "e.g., Questions on venipuncture checklist, reviewing quiz score, or externship hours..." : "e.g., Need partner for blood draw practice, or ready for final skills check-off..."}"
             >${escapeHtml(d.notes || "")}</textarea>
           </div>
         </div>
@@ -713,10 +758,13 @@ export function renderModal(state) {
     const inst = getSelectedInstructor(state);
     const cls = getSelectedClass(state);
     const dayAll = getAllDayBookingsUnfiltered(state, state.selectedDate);
-    const regularAll = dayAll.filter((b) => !b.isExtra);
+    const regularAll = dayAll.filter((b) => !b.isExtra && !b.isMeeting);
     const extrasAll = dayAll
       .filter((b) => b.isExtra)
       .sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
+    const meetingsAll = dayAll
+      .filter((b) => b.isMeeting)
+      .sort((a, b) => String(a.timeSlot || "").localeCompare(String(b.timeSlot || "")));
     const dayBlocks = getDayBlocks(state, state.selectedDate);
 
     const rowsHtml =
@@ -789,6 +837,51 @@ export function renderModal(state) {
       `
         : "";
 
+    const meetingsTableHtml =
+      meetingsAll.length > 0
+        ? `
+        <div style="margin-top:6px;">
+          <h3 style="margin:0 0 6px;font-size:13.5px;font-weight:800;color:#1e3a5f;">💬 Meet with Instructor — 1-on-1 (${meetingsAll.length})</h3>
+          <table class="roster-table">
+            <thead>
+              <tr>
+                <th>Meeting Time</th>
+                <th>Length</th>
+                <th>Student Name</th>
+                <th>Topic</th>
+                <th>Location</th>
+                <th>Status</th>
+                <th>Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${meetingsAll
+                .map((b) => {
+                  const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
+                  const reasonText =
+                    b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
+                  return `
+                    <tr>
+                      <td class="tabular" style="white-space:nowrap;font-weight:700;">${escapeHtml(formatSlotRange(b.timeSlot, dur))}</td>
+                      <td class="tabular" style="white-space:nowrap;">${dur} min</td>
+                      <td style="font-weight:700;">${escapeHtml(b.studentName)}</td>
+                      <td>${escapeHtml(reasonText)}</td>
+                      <td>${escapeHtml(b.station)}</td>
+                      <td>${escapeHtml(b.status)}</td>
+                      <td>
+                        ${b.status === "No-Show" && b.noShowReason ? `<div style="color:#991b1b;font-weight:700;">No-Show: ${escapeHtml(b.noShowReason)}</div>` : ""}
+                        ${b.notes ? escapeHtml(b.notes) : b.status === "No-Show" && b.noShowReason ? "" : "—"}
+                      </td>
+                    </tr>
+                  `;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      `
+        : "";
+
     return {
       sizeClass: "wide",
       html: `
@@ -820,6 +913,7 @@ export function renderModal(state) {
             <tbody>${rowsHtml}</tbody>
           </table>
           ${extrasTableHtml}
+          ${meetingsTableHtml}
         </div>
         <div class="drawer-footer">
           <button type="button" class="btn btn-white" data-action="close-modal">Close</button>
@@ -837,7 +931,9 @@ export function renderModal(state) {
     const b = state.bookings.find((x) => x.id === m.bookingId);
     if (!b) return { html: "", sizeClass: "narrow" };
     const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
-    const slotDesc = b.isExtra
+    const slotDesc = b.isMeeting
+      ? `1-on-1 Instructor Meeting · ${formatSlotRange(b.timeSlot, dur)} (${dur} min)`
+      : b.isExtra
       ? `Extras Standby Queue (${dur} min)`
       : `${formatSlotRange(b.timeSlot, dur)} (${dur} min)`;
     return {
@@ -845,15 +941,15 @@ export function renderModal(state) {
       html: `
         <div class="drawer-header">
           <div>
-            <h2>${b.isExtra ? "Remove from Extras Queue?" : "Cancel Lab Appointment?"}</h2>
-            <div class="drawer-header-sub">${b.isExtra ? "Removes this standby entry from the Extras list" : "This immediately frees the slot for other students"}</div>
+            <h2>${b.isMeeting ? "Cancel Instructor Meeting?" : b.isExtra ? "Remove from Extras Queue?" : "Cancel Lab Appointment?"}</h2>
+            <div class="drawer-header-sub">${b.isMeeting ? "Frees this 1-on-1 meeting time with the instructor" : b.isExtra ? "Removes this standby entry from the Extras list" : "This immediately frees the slot for other students"}</div>
           </div>
           <button type="button" class="close-icon-btn" data-action="close-modal">✕</button>
         </div>
         <div class="modal-body">
           <div class="ehr-card">
             <div class="ehr-card-body">
-              <p style="margin:0 0 8px;">Are you sure you want to cancel this lab ${b.isExtra ? "Extras sign-up" : "appointment"}?</p>
+              <p style="margin:0 0 8px;">Are you sure you want to cancel this ${b.isMeeting ? "instructor meeting" : b.isExtra ? "lab Extras sign-up" : "lab appointment"}?</p>
               <div class="kv-list">
                 <div class="kv-row"><span>Student</span><strong>${escapeHtml(b.studentName)}</strong></div>
                 <div class="kv-row"><span>Date &amp; Slot</span><strong class="tabular">${escapeHtml(b.date)} · ${escapeHtml(slotDesc)}</strong></div>
@@ -1048,7 +1144,9 @@ export function renderModal(state) {
       state.coordinatorReport.bookings.find((x) => x.id === m.bookingId);
     if (!b) return { html: "", sizeClass: "narrow" };
     const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
-    const slotDesc = b.isExtra
+    const slotDesc = b.isMeeting
+      ? `1-on-1 Meeting · ${formatSlotRange(b.timeSlot, dur)} (${dur} min)`
+      : b.isExtra
       ? `Extras Standby Queue (${dur} min)`
       : `${formatSlotRange(b.timeSlot, dur)} (${dur} min)`;
     const reasonDisplay =
@@ -1059,7 +1157,7 @@ export function renderModal(state) {
       html: `
         <div class="drawer-header">
           <div>
-            <h2>No-Show — Procedure Not Completed</h2>
+            <h2>No-Show — ${b.isMeeting ? "Meeting" : "Procedure"} Not Completed</h2>
             <div class="drawer-header-sub">Record why this clinical lab procedure was not completed</div>
           </div>
           <button type="button" class="close-icon-btn" data-action="close-modal">✕</button>
@@ -1140,7 +1238,11 @@ export function renderPrintSheet(state) {
         const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
         const reasonText =
           b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
-        const slotText = b.isExtra ? "Extras Queue" : formatSlotRange(b.timeSlot, dur);
+        const slotText = b.isMeeting
+          ? `1-on-1 · ${formatSlotRange(b.timeSlot, dur)}`
+          : b.isExtra
+          ? "Extras Queue"
+          : formatSlotRange(b.timeSlot, dur);
         return `
           <tr>
             <td>${escapeHtml(b.date)}</td>
@@ -1212,10 +1314,13 @@ export function renderPrintSheet(state) {
   if (!campus || !inst || !cls) return "";
 
   const dayAll = getAllDayBookingsUnfiltered(state, state.selectedDate);
-  const regularAll = dayAll.filter((b) => !b.isExtra);
+  const regularAll = dayAll.filter((b) => !b.isExtra && !b.isMeeting);
   const extrasAll = dayAll
     .filter((b) => b.isExtra)
     .sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
+  const meetingsAll = dayAll
+    .filter((b) => b.isMeeting)
+    .sort((a, b) => String(a.timeSlot || "").localeCompare(String(b.timeSlot || "")));
   const dayBlocks = getDayBlocks(state, state.selectedDate);
 
   const blockRows = dayBlocks
@@ -1275,8 +1380,31 @@ export function renderPrintSheet(state) {
     })
     .join("");
 
+  const meetingRows = meetingsAll
+    .map((b) => {
+      const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
+      const reasonText =
+        b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
+      return `
+        <tr>
+          <td><strong>1-on-1 · ${escapeHtml(formatSlotRange(b.timeSlot, dur))}</strong></td>
+          <td>${dur} min</td>
+          <td><strong>${escapeHtml(b.studentName)}</strong></td>
+          <td>${escapeHtml(reasonText)}</td>
+          <td>${escapeHtml(b.station)}</td>
+          <td>${escapeHtml(b.status)}</td>
+          <td>${
+            b.status === "No-Show" && b.noShowReason
+              ? `<strong>No-Show:</strong> ${escapeHtml(b.noShowReason)}${b.notes ? `<br />${escapeHtml(b.notes)}` : ""}`
+              : escapeHtml(b.notes || "")
+          }</td>
+        </tr>
+      `;
+    })
+    .join("");
+
   const emptyRow =
-    !blockRows && !apptRows && !extraRows
+    !blockRows && !apptRows && !extraRows && !meetingRows
       ? `<tr><td colspan="7" style="text-align:center;padding:14px;">No appointments scheduled for this class session.</td></tr>`
       : "";
 
@@ -1317,6 +1445,11 @@ export function renderPrintSheet(state) {
         ${
           extraRows
             ? `<tr class="print-blocked-row"><td colspan="7"><strong>EXTRAS SIGN-UP QUEUE (STANDBY / ADDITIONAL PROCEDURES)</strong></td></tr>${extraRows}`
+            : ""
+        }
+        ${
+          meetingRows
+            ? `<tr class="print-blocked-row"><td colspan="7"><strong>MEET WITH INSTRUCTOR (1-ON-1 APPOINTMENTS)</strong></td></tr>${meetingRows}`
             : ""
         }
         ${emptyRow}

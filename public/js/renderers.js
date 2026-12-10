@@ -468,8 +468,9 @@ export function renderLeftSidebar(state) {
   }
 
   const dayAll = getAllDayBookingsUnfiltered(state, state.selectedDate);
-  const regularAll = dayAll.filter((b) => !b.isExtra);
+  const regularAll = dayAll.filter((b) => !b.isExtra && !b.isMeeting);
   const extrasAll = dayAll.filter((b) => b.isExtra);
+  const meetingsAll = dayAll.filter((b) => b.isMeeting);
   const dayBlocks = getDayBlocks(state, state.selectedDate);
   const fullDayBlock = dayBlocks.find((b) => b.isFullDay);
   const slots = generateClassSlots(cls);
@@ -536,8 +537,8 @@ export function renderLeftSidebar(state) {
     `
         : `
       <div class="notice-card">
-        <div class="notice-card-title">🩺 1 Slot + Extras Rule</div>
-        <div>Sign up for <strong>1 active procedure</strong> (10 or 20 min) for <strong>today</strong>. You cannot book a 2nd slot or join <strong>Extras</strong> until your first procedure is <strong>Completed</strong>.</div>
+        <div class="notice-card-title">🩺 1 Slot + Extras &amp; 1-on-1</div>
+        <div>Sign up for <strong>1 active lab procedure</strong> (10 or 20 min) for <strong>today</strong> — finish it before booking a 2nd slot or <strong>Extras</strong>. You may also schedule <strong>1 instructor meeting</strong> in the separate section below.</div>
       </div>
     `
     }
@@ -548,6 +549,7 @@ export function renderLeftSidebar(state) {
         <div class="kv-row"><span>Date</span><strong>${escapeHtml(state.selectedDate)}</strong></div>
         <div class="kv-row"><span>Scheduled Slots</span><strong>${regularAll.length}</strong></div>
         <div class="kv-row"><span>Extras Queue</span><strong>${extrasAll.length}</strong></div>
+        <div class="kv-row"><span>Instructor Meetings</span><strong>${meetingsAll.length}</strong></div>
         <div class="kv-row"><span>Open 10-Min Blocks</span><strong>${openSlots}</strong></div>
         <div class="kv-row"><span>Student Limit</span><strong>1 active / student</strong></div>
       </div>
@@ -834,7 +836,9 @@ export function renderCoordinatorReportResults(state) {
           const reasonClass = getReasonBadgeClass(b.visitReason);
           const reasonText =
             b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
-          const slotCell = b.isExtra
+          const slotCell = b.isMeeting
+            ? `<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;"><span class="meeting-pos-badge">1-ON-1</span><span class="tabular" style="font-weight:700;white-space:nowrap;">${escapeHtml(formatSlotRange(b.timeSlot, dur))}</span></div>`
+            : b.isExtra
             ? `<span class="queue-pos-badge">EXTRAS</span>`
             : `<span class="tabular" style="font-weight:700;white-space:nowrap;">${escapeHtml(formatSlotRange(b.timeSlot, dur))}</span>`;
           return `
@@ -903,6 +907,10 @@ export function renderCoordinatorReportResults(state) {
       <div class="kpi-card">
         <span class="kpi-label">Extras Queue</span>
         <span class="kpi-value">${s.extrasCount || 0}</span>
+      </div>
+      <div class="kpi-card meeting">
+        <span class="kpi-label">1-on-1 Meetings</span>
+        <span class="kpi-value">${s.meetingsCount || 0}</span>
       </div>
       <div class="kpi-card green">
         <span class="kpi-label">Completed</span>
@@ -1091,9 +1099,10 @@ function renderCoordinatorAllSignUps(state) {
           <div class="form-field" style="margin:0;">
             <label class="form-label" for="coordListType">Sign-Up Type</label>
             <select id="coordListType" class="form-select" data-action="coord-filter-change" data-filter-field="listType">
-              <option value="" ${r.listType === "" ? "selected" : ""}>Regular + Extras</option>
-              <option value="regular" ${r.listType === "regular" ? "selected" : ""}>Regular Slots Only</option>
+              <option value="" ${r.listType === "" ? "selected" : ""}>All Sign-Up Types</option>
+              <option value="regular" ${r.listType === "regular" ? "selected" : ""}>Regular Lab Slots Only</option>
               <option value="extras" ${r.listType === "extras" ? "selected" : ""}>Extras Queue Only</option>
+              <option value="meetings" ${r.listType === "meetings" ? "selected" : ""}>Instructor Meetings Only</option>
             </select>
           </div>
           <div class="form-field" style="margin:0;">
@@ -1392,6 +1401,83 @@ function renderExtraQueueCard(booking, queuePos, isInstructor, canEditDate) {
   `;
 }
 
+function renderInstructorMeetingCard(booking, isInstructor, canEditDate) {
+  const reasonClass = getReasonBadgeClass(booking.visitReason);
+  const statusMeta = getStatusMeta(booking.status);
+  const duration = Number(booking.durationMinutes) === 20 ? 20 : 10;
+  const timeRangeLabel = formatSlotRange(booking.timeSlot, duration);
+  const reasonDisplay =
+    booking.visitReason === "Other" && booking.customReason
+      ? `Other: ${booking.customReason}`
+      : booking.visitReason;
+
+  const statusHtml = isInstructor
+    ? `
+      <select
+        class="status-select status-pill ${statusMeta.pillClass}"
+        data-action="change-status"
+        data-booking-id="${escapeHtml(booking.id)}"
+        aria-label="Update meeting status"
+      >
+        ${STATUSES.map(
+          (st) => `<option value="${escapeHtml(st)}" ${st === booking.status ? "selected" : ""}>${escapeHtml(st)}</option>`
+        ).join("")}
+      </select>
+    `
+    : `
+      <span class="status-pill ${statusMeta.pillClass}" title="Unlock Instructor Mode to change status">
+        ${escapeHtml(booking.status)}
+      </span>
+    `;
+
+  return `
+    <div class="appt-card meeting-card ${statusMeta.cardClass}">
+      <div class="appt-top-row">
+        <div style="display:flex;align-items:center;gap:7px;">
+          <span class="meeting-pos-badge">1-ON-1</span>
+          <h4 class="appt-student-name">${escapeHtml(booking.studentName)}</h4>
+        </div>
+        ${statusHtml}
+      </div>
+      <div class="appt-badges-row">
+        <span class="duration-badge ${duration === 20 ? "dur-20" : ""}">⏱ ${duration} min · ${escapeHtml(timeRangeLabel)}</span>
+        <span class="reason-badge ${reasonClass}">${escapeHtml(reasonDisplay)}</span>
+        <span class="station-badge">💬 ${escapeHtml(booking.station)}</span>
+      </div>
+      ${
+        booking.status === "No-Show"
+          ? `<div class="appt-noshow-reason">
+              <div>
+                <strong>⚠ No-Show / Not Completed:</strong>
+                ${escapeHtml(booking.noShowReason || "No reason recorded")}
+              </div>
+              ${
+                isInstructor
+                  ? `<button type="button" class="noshow-edit-link" data-action="open-noshow-reason" data-booking-id="${escapeHtml(booking.id)}">Edit Reason</button>`
+                  : ""
+              }
+            </div>`
+          : ""
+      }
+      ${
+        booking.notes
+          ? `<div class="appt-notes"><strong>Discussion Note:</strong> ${escapeHtml(booking.notes)}</div>`
+          : ""
+      }
+      <div class="appt-actions">
+        ${
+          canEditDate
+            ? `<button type="button" class="btn btn-white btn-sm" data-action="open-reschedule" data-booking-id="${escapeHtml(booking.id)}">Reschedule</button>`
+            : ""
+        }
+        <button type="button" class="btn btn-danger-outline btn-sm" data-action="prompt-cancel" data-booking-id="${escapeHtml(booking.id)}">
+          Cancel
+        </button>
+      </div>
+    </div>
+  `;
+}
+
 function renderInstructorSchedule(state) {
   const role = state.auth?.role || "guest";
   const canManage = Boolean(state.auth?.canManageSchedule);
@@ -1445,8 +1531,8 @@ function renderInstructorSchedule(state) {
 
   const dayBookings = getDayBookings(state, state.selectedDate);
   const allDayBookings = getAllDayBookingsUnfiltered(state, state.selectedDate);
-  const regularAll = allDayBookings.filter((b) => !b.isExtra);
-  const regularVisible = dayBookings.filter((b) => !b.isExtra);
+  const regularAll = allDayBookings.filter((b) => !b.isExtra && !b.isMeeting);
+  const regularVisible = dayBookings.filter((b) => !b.isExtra && !b.isMeeting);
   const extrasAll = allDayBookings
     .filter((b) => b.isExtra)
     .sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
@@ -1454,6 +1540,12 @@ function renderInstructorSchedule(state) {
   const extrasVisible = dayBookings
     .filter((b) => b.isExtra)
     .sort((a, b) => (extraPositionMap.get(a.id) || 0) - (extraPositionMap.get(b.id) || 0));
+  const meetingsAll = allDayBookings
+    .filter((b) => b.isMeeting)
+    .sort((a, b) => String(a.timeSlot || "").localeCompare(String(b.timeSlot || "")) || String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
+  const meetingsVisible = dayBookings
+    .filter((b) => b.isMeeting)
+    .sort((a, b) => String(a.timeSlot || "").localeCompare(String(b.timeSlot || "")) || String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
 
   const dayBlocks = getDayBlocks(state, state.selectedDate);
   const fullDayBlock = dayBlocks.find((b) => b.isFullDay);
@@ -1619,6 +1711,22 @@ function renderInstructorSchedule(state) {
       `
       : `<div style="grid-column:1/-1;color:var(--text-muted);font-size:12.5px;">No students signed up for Extras on this date.</div>`;
 
+  const meetingsCardsHtml =
+    meetingsVisible.length > 0
+      ? meetingsVisible
+          .map((b) => renderInstructorMeetingCard(b, canManage, isDateBookable))
+          .join("")
+      : state.searchQuery.trim()
+      ? `<div style="grid-column:1/-1;color:var(--text-muted);font-size:12.5px;">No matching students in the Meet with Instructor list.</div>`
+      : isDateBookable && !fullDayBlock
+      ? `
+        <button type="button" class="open-slot-card meeting-open-card" style="grid-column:1/-1;" data-action="open-meeting-drawer">
+          <span>+ Sign Up to Meet with ${escapeHtml(inst.name)}</span>
+          <span class="open-sub">Schedule a 10- or 20-minute 1-on-1 check-in today (separate from your clinical lab procedure slot)</span>
+        </button>
+      `
+      : `<div style="grid-column:1/-1;color:var(--text-muted);font-size:12.5px;">No instructor meetings scheduled on this date.</div>`;
+
   return `
     ${classTabsHtml}
 
@@ -1628,6 +1736,9 @@ function renderInstructorSchedule(state) {
         <span class="page-subtitle">${escapeHtml(campus.name)} Campus · ${escapeHtml(formatLongDate(state.selectedDate))}</span>
       </div>
       <div class="page-actions">
+        <button type="button" class="btn btn-white" data-action="scroll-to-meetings">
+          💬 Meet Instructor (${meetingsAll.length})
+        </button>
         <button type="button" class="btn btn-white" data-action="scroll-to-extras">
           ⚡ Extras Queue (${extrasAll.length})
         </button>
@@ -1724,6 +1835,36 @@ function renderInstructorSchedule(state) {
         </div>
       </div>
     </section>
+
+    <section id="instructorMeetingsSection" class="ehr-card meetings-section">
+      <div class="ehr-card-header purple">
+        <div class="ehr-card-title-group">
+          <span class="sec-num-badge">1-ON-1</span>
+          <span class="ehr-card-title">Meet with Instructor (${escapeHtml(inst.name)})</span>
+        </div>
+        <div class="ehr-card-right">
+          <span class="tabular" style="font-weight:700;color:#1e3a5f;">${meetingsAll.length} scheduled</span>
+          <button
+            type="button"
+            class="btn btn-blue btn-sm"
+            data-action="open-meeting-drawer"
+            ${!isDateBookable || fullDayBlock ? "disabled" : ""}
+          >
+            + Meet with Instructor
+          </button>
+        </div>
+      </div>
+      <div class="ehr-card-body" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="info-banner meeting-banner">
+          <div>
+            <strong>1-on-1 Instructor Meetings:</strong> Sign up for a 10- or 20-minute time to meet with <strong>${escapeHtml(inst.name)}</strong> today. Kept separate from clinical lab procedure slots — students may schedule <strong>1 instructor meeting in addition to</strong> their scheduled lab procedure.
+          </div>
+        </div>
+        <div class="extras-queue-grid">
+          ${meetingsCardsHtml}
+        </div>
+      </div>
+    </section>
   `;
 }
 
@@ -1754,6 +1895,10 @@ export function renderBottomBar(state) {
     inst && cls
       ? getAllDayBookingsUnfiltered(state, state.selectedDate).filter((b) => b.isExtra).length
       : 0;
+  const meetingsCount =
+    inst && cls
+      ? getAllDayBookingsUnfiltered(state, state.selectedDate).filter((b) => b.isMeeting).length
+      : 0;
 
   if (role === "guest") {
     return `
@@ -1778,6 +1923,9 @@ export function renderBottomBar(state) {
         </button>
       </div>
       <div class="bottom-group">
+        <button type="button" class="btn btn-white" data-action="open-meeting-drawer" ${!isDateBookable || fullDayBlock ? "disabled" : ""}>
+          💬 Meet Instructor (${meetingsCount})
+        </button>
         <button type="button" class="btn btn-white" data-action="open-extras-drawer" ${!isDateBookable || fullDayBlock ? "disabled" : ""}>
           ⚡ Extras Sign-Up (${extrasCount})
         </button>
@@ -1801,6 +1949,9 @@ export function renderBottomBar(state) {
       <div class="bottom-group">
         <button type="button" class="btn btn-white" data-action="open-roster-modal">
           Print / Save as PDF
+        </button>
+        <button type="button" class="btn btn-white" data-action="open-meeting-drawer" ${!isDateBookable || fullDayBlock ? "disabled" : ""}>
+          💬 Meet Instructor (${meetingsCount})
         </button>
         <button type="button" class="btn btn-white" data-action="open-extras-drawer" ${!isDateBookable || fullDayBlock ? "disabled" : ""}>
           ⚡ Extras Sign-Up (${extrasCount})
@@ -1845,6 +1996,9 @@ export function renderBottomBar(state) {
           ? `
         <button type="button" class="btn btn-white" data-action="open-roster-modal">
           Print / Save as PDF
+        </button>
+        <button type="button" class="btn btn-white" data-action="open-meeting-drawer" ${!isDateBookable || fullDayBlock ? "disabled" : ""}>
+          💬 Meet Instructor (${meetingsCount})
         </button>
         <button type="button" class="btn btn-white" data-action="open-extras-drawer" ${!isDateBookable || fullDayBlock ? "disabled" : ""}>
           ⚡ Extras Sign-Up (${extrasCount})

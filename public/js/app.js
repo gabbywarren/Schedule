@@ -7,7 +7,7 @@
  */
 
 import { api, setAccessTokens } from "./api.js";
-import { getSuggestedDuration } from "./config.js";
+import { getSuggestedDuration, MEETING_STATION } from "./config.js";
 import {
   addDays,
   getWeekDates,
@@ -81,6 +81,7 @@ const state = {
       uniqueStudents: 0,
       regularCount: 0,
       extrasCount: 0,
+      meetingsCount: 0,
       scheduledCount: 0,
       checkedInCount: 0,
       completedCount: 0,
@@ -405,7 +406,7 @@ function requireCoordinator(callback) {
   setTimeout(() => document.getElementById("pinInput")?.focus(), 20);
 }
 
-function openBookingDrawer(timeSlot = "", isExtra = false) {
+function openBookingDrawer(timeSlot = "", isExtra = false, isMeeting = false) {
   const cls = getSelectedClass(state);
   if (!cls) return;
   if (state.selectedDate !== state.today) {
@@ -413,17 +414,41 @@ function openBookingDrawer(timeSlot = "", isExtra = false) {
     return;
   }
   const slots = generateClassSlots(cls);
+  let defaultSlot = isExtra ? "EXTRA" : (timeSlot || slots[0]?.timeSlot || cls.startTime);
+  if (isMeeting && !timeSlot) {
+    const dayMeetings = state.bookings.filter(
+      (b) => b.classId === cls.id && b.date === state.today && b.isMeeting
+    );
+    const dayBlocks = state.blockedTimes.filter(
+      (bt) => bt.classId === cls.id && bt.date === state.today
+    );
+    const firstOpen = slots.find((s) => {
+      const blocked = dayBlocks.some((bt) => bt.isFullDay || bt.timeSlot === s.timeSlot);
+      if (blocked) return false;
+      const taken = dayMeetings.some((b) => {
+        if (b.timeSlot === s.timeSlot) return true;
+        if (Number(b.durationMinutes) === 20) {
+          const idx = slots.findIndex((x) => x.timeSlot === b.timeSlot);
+          return idx >= 0 && slots[idx + 1]?.timeSlot === s.timeSlot;
+        }
+        return false;
+      });
+      return !taken;
+    });
+    if (firstOpen) defaultSlot = firstOpen.timeSlot;
+  }
   state.drawer = {
     editingId: null,
-    isExtra: Boolean(isExtra),
+    isExtra: isMeeting ? false : Boolean(isExtra),
+    isMeeting: Boolean(isMeeting),
     date: state.today,
-    timeSlot: isExtra ? "EXTRA" : (timeSlot || slots[0]?.timeSlot || cls.startTime),
+    timeSlot: defaultSlot,
     durationMinutes: 10,
     manualDurationChoice: false,
     studentName: "",
-    visitReason: "",
+    visitReason: isMeeting ? "1-on-1 Check-In" : "",
     customReason: "",
-    station: isExtra ? "First Available" : "",
+    station: isMeeting ? MEETING_STATION : isExtra ? "First Available" : "",
     notes: "",
     error: "",
     submitting: false,
@@ -438,6 +463,7 @@ function openRescheduleDrawer(bookingId) {
   state.drawer = {
     editingId: b.id,
     isExtra: Boolean(b.isExtra),
+    isMeeting: Boolean(b.isMeeting),
     date: state.today,
     timeSlot: b.isExtra ? "EXTRA" : b.timeSlot,
     durationMinutes: Number(b.durationMinutes) === 20 ? 20 : 10,
@@ -445,7 +471,7 @@ function openRescheduleDrawer(bookingId) {
     studentName: b.studentName,
     visitReason: b.visitReason,
     customReason: b.customReason || "",
-    station: b.station,
+    station: b.isMeeting ? MEETING_STATION : b.station,
     notes: b.notes || "",
     error: "",
     submitting: false,
@@ -477,7 +503,11 @@ function exportDailyRosterCsv() {
   let extraNum = 0;
   const rows = dayBookings.map((b) => {
     const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
-    const listType = b.isExtra ? `Extras #${++extraNum}` : "Regular Slot";
+    const listType = b.isMeeting
+      ? "Instructor Meeting (1-on-1)"
+      : b.isExtra
+      ? `Extras #${++extraNum}`
+      : "Regular Slot";
     const timeLabel = b.isExtra ? "Standby Queue" : formatSlotRange(b.timeSlot, dur);
     return [
       campus.name,
@@ -524,7 +554,7 @@ function exportCoordinatorCsv() {
       b.campusName,
       b.instructorName,
       b.classLabel,
-      b.isExtra ? "Extras Queue" : "Regular Slot",
+      b.isMeeting ? "Instructor Meeting (1-on-1)" : b.isExtra ? "Extras Queue" : "Regular Slot",
       b.isExtra ? "Standby Queue" : formatSlotRange(b.timeSlot, dur),
       String(dur),
       b.studentName,
@@ -827,15 +857,23 @@ document.addEventListener("click", async (e) => {
       break;
 
     case "open-booking-drawer":
-      openBookingDrawer(target.dataset.timeSlot || "", false);
+      openBookingDrawer(target.dataset.timeSlot || "", false, false);
       break;
 
     case "open-extras-drawer":
-      openBookingDrawer("", true);
+      openBookingDrawer("", true, false);
+      break;
+
+    case "open-meeting-drawer":
+      openBookingDrawer(target.dataset.timeSlot || "", false, true);
       break;
 
     case "scroll-to-extras":
       document.getElementById("extrasQueueSection")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      break;
+
+    case "scroll-to-meetings":
+      document.getElementById("instructorMeetingsSection")?.scrollIntoView({ behavior: "smooth", block: "start" });
       break;
 
     case "open-reschedule":
@@ -1171,17 +1209,21 @@ document.addEventListener("submit", async (e) => {
   if (action === "submit-booking" && state.drawer) {
     const cls = getSelectedClass(state);
     if (!cls) return;
-    const isExtra = Boolean(state.drawer.isExtra);
+    const isMeeting = Boolean(state.drawer.isMeeting);
+    const isExtra = isMeeting ? false : Boolean(state.drawer.isExtra);
     const payload = {
       classId: cls.id,
       date: state.today,
       isExtra,
+      isMeeting,
       timeSlot: isExtra ? "EXTRA" : String(fd.get("timeSlot") || "").trim(),
       durationMinutes: Number(fd.get("durationMinutes")) === 20 ? 20 : 10,
       studentName: String(fd.get("studentName") || "").trim(),
       visitReason: String(fd.get("visitReason") || "").trim(),
       customReason: String(fd.get("customReason") || "").trim(),
-      station: String(fd.get("station") || (isExtra ? "First Available" : "")).trim(),
+      station: isMeeting
+        ? MEETING_STATION
+        : String(fd.get("station") || (isExtra ? "First Available" : "")).trim(),
       notes: String(fd.get("notes") || "").trim(),
     };
     state.drawer = { ...state.drawer, ...payload, submitting: true, error: "" };
@@ -1189,11 +1231,17 @@ document.addEventListener("submit", async (e) => {
     try {
       if (state.drawer.editingId) {
         await api.updateBooking(state.drawer.editingId, payload);
-        showToast(`Updated ${payload.studentName} (${payload.durationMinutes} min).`);
+        showToast(
+          isMeeting
+            ? `Updated instructor meeting for ${payload.studentName} (${payload.durationMinutes} min).`
+            : `Updated ${payload.studentName} (${payload.durationMinutes} min).`
+        );
       } else {
         await api.createBooking(payload);
         showToast(
-          isExtra
+          isMeeting
+            ? `Scheduled 1-on-1 instructor meeting for ${payload.studentName} (${payload.durationMinutes} min).`
+            : isExtra
             ? `Added ${payload.studentName} to Extras Sign-Up Queue (${payload.durationMinutes} min).`
             : `Booked ${payload.studentName} in ${payload.station} (${payload.durationMinutes} min).`
         );

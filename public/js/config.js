@@ -13,6 +13,11 @@ export const VISIT_REASON_STYLES = {
   "Urinalysis / Strep Test": "reason-gold",
   "Skills Check-Off": "reason-emerald",
   "Other": "reason-indigo",
+  "1-on-1 Check-In": "reason-meeting",
+  "Procedure / Skill Review": "reason-teal",
+  "Grades / Progress Review": "reason-blue",
+  "Make-Up / Attendance Discussion": "reason-amber",
+  "Externship / Clinical Prep": "reason-violet",
 };
 
 export const PROCEDURE_SUGGESTED_DURATIONS = {
@@ -26,6 +31,11 @@ export const PROCEDURE_SUGGESTED_DURATIONS = {
   "Wound Care": 20,
   "Skills Check-Off": 20,
   "Other": 10,
+  "1-on-1 Check-In": 10,
+  "Procedure / Skill Review": 10,
+  "Grades / Progress Review": 10,
+  "Make-Up / Attendance Discussion": 10,
+  "Externship / Clinical Prep": 20,
 };
 
 export const ALLOWED_DURATIONS = [10, 20];
@@ -49,6 +59,17 @@ export const VISIT_REASONS = [
   "Skills Check-Off",
   "Other",
 ];
+
+export const MEETING_TOPICS = [
+  "1-on-1 Check-In",
+  "Procedure / Skill Review",
+  "Grades / Progress Review",
+  "Make-Up / Attendance Discussion",
+  "Externship / Clinical Prep",
+  "Other",
+];
+
+export const MEETING_STATION = "Instructor Desk / Office";
 
 export const STATIONS = ["Exam Room 1", "Exam Room 2", "Phlebotomy Chair"];
 export const EXTRA_STATIONS = ["First Available", "Exam Room 1", "Exam Room 2", "Phlebotomy Chair"];
