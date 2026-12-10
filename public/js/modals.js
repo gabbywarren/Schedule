@@ -3,7 +3,14 @@
  * Instructor modals, and Print Roster renderers
  */
 
-import { VISIT_REASONS, STATIONS, EXTRA_STATIONS, BLOCK_REASONS, getSuggestedDuration } from "./config.js";
+import {
+  VISIT_REASONS,
+  STATIONS,
+  EXTRA_STATIONS,
+  BLOCK_REASONS,
+  NO_SHOW_QUICK_REASONS,
+  getSuggestedDuration,
+} from "./config.js";
 import {
   escapeHtml,
   formatLongDate,
@@ -728,7 +735,10 @@ export function renderModal(state) {
                   <td>${escapeHtml(reasonText)}</td>
                   <td>${escapeHtml(b.station)}</td>
                   <td>${escapeHtml(b.status)}</td>
-                  <td>${escapeHtml(b.notes || "—")}</td>
+                  <td>
+                    ${b.status === "No-Show" && b.noShowReason ? `<div style="color:#991b1b;font-weight:700;">No-Show: ${escapeHtml(b.noShowReason)}</div>` : ""}
+                    ${b.notes ? escapeHtml(b.notes) : b.status === "No-Show" && b.noShowReason ? "" : "—"}
+                  </td>
                 </tr>
               `;
             })
@@ -765,7 +775,10 @@ export function renderModal(state) {
                       <td>${escapeHtml(reasonText)}</td>
                       <td>${escapeHtml(b.station)}</td>
                       <td>${escapeHtml(b.status)}</td>
-                      <td>${escapeHtml(b.notes || "—")}</td>
+                      <td>
+                        ${b.status === "No-Show" && b.noShowReason ? `<div style="color:#991b1b;font-weight:700;">No-Show: ${escapeHtml(b.noShowReason)}</div>` : ""}
+                        ${b.notes ? escapeHtml(b.notes) : b.status === "No-Show" && b.noShowReason ? "" : "—"}
+                      </td>
                     </tr>
                   `;
                 })
@@ -801,7 +814,7 @@ export function renderModal(state) {
                 <th>Lab Skill / Visit Reason</th>
                 <th>Station</th>
                 <th>Status</th>
-                <th>Notes</th>
+                <th>Notes / No-Show Reason</th>
               </tr>
             </thead>
             <tbody>${rowsHtml}</tbody>
@@ -1027,6 +1040,91 @@ export function renderModal(state) {
     };
   }
 
+  // I. No-Show / Procedure Not Completed Reason Modal
+  if (m.type === "no-show-reason") {
+    const b =
+      m.booking ||
+      state.bookings.find((x) => x.id === m.bookingId) ||
+      state.coordinatorReport.bookings.find((x) => x.id === m.bookingId);
+    if (!b) return { html: "", sizeClass: "narrow" };
+    const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
+    const slotDesc = b.isExtra
+      ? `Extras Standby Queue (${dur} min)`
+      : `${formatSlotRange(b.timeSlot, dur)} (${dur} min)`;
+    const reasonDisplay =
+      b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
+
+    return {
+      sizeClass: "narrow",
+      html: `
+        <div class="drawer-header">
+          <div>
+            <h2>No-Show — Procedure Not Completed</h2>
+            <div class="drawer-header-sub">Record why this clinical lab procedure was not completed</div>
+          </div>
+          <button type="button" class="close-icon-btn" data-action="close-modal">✕</button>
+        </div>
+        <form id="noShowReasonForm" class="modal-body" data-action="submit-no-show-reason">
+          <input type="hidden" name="bookingId" value="${escapeHtml(b.id)}" />
+          ${m.error ? `<div class="form-error">${escapeHtml(m.error)}</div>` : ""}
+
+          <div class="ehr-card">
+            <div class="ehr-card-body">
+              <div class="kv-list">
+                <div class="kv-row"><span>Student</span><strong>${escapeHtml(b.studentName)}</strong></div>
+                <div class="kv-row"><span>Date &amp; Slot</span><strong class="tabular">${escapeHtml(b.date)} · ${escapeHtml(slotDesc)}</strong></div>
+                <div class="kv-row"><span>Lab Skill</span><strong>${escapeHtml(reasonDisplay)}</strong></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ehr-card">
+            <div class="ehr-card-header">
+              <div class="ehr-card-title-group">
+                <span class="sec-num-badge">NS</span>
+                <span class="ehr-card-title">Reason Procedure Was Not Completed</span>
+              </div>
+              <span style="font-size:11px;font-weight:700;color:#b91c1c;">* Required</span>
+            </div>
+            <div class="ehr-card-body">
+              <div style="margin-bottom:10px;">
+                <div style="font-size:11px;font-weight:700;color:var(--text-muted);margin-bottom:6px;">Quick-fill common reasons (optional):</div>
+                <div class="quick-reason-chips">
+                  ${NO_SHOW_QUICK_REASONS.map(
+                    (qr) => `
+                    <button type="button" class="quick-reason-chip" data-action="fill-noshow-reason" data-reason="${escapeHtml(qr)}">
+                      ${escapeHtml(qr)}
+                    </button>
+                  `
+                  ).join("")}
+                </div>
+              </div>
+
+              <div class="form-field" style="margin-bottom:0;">
+                <label class="form-label" for="noShowReasonInput">Reason <span class="req-star">*</span></label>
+                <textarea
+                  id="noShowReasonInput"
+                  name="noShowReason"
+                  class="form-textarea"
+                  required
+                  maxlength="300"
+                  placeholder="Type why the procedure was not completed (e.g., student absent, unprepared for check-off, missing supplies, ran out of time)..."
+                >${escapeHtml(m.reason || "")}</textarea>
+                <span class="form-help">Saved to this student's clinical record and visible to the Program Coordinator in the 3-month archive.</span>
+              </div>
+            </div>
+          </div>
+        </form>
+        <div class="drawer-footer">
+          <button type="button" class="btn btn-white" data-action="close-modal">Cancel</button>
+          <button type="submit" form="noShowReasonForm" class="btn btn-purple" ${m.submitting ? "disabled" : ""}>
+            ${m.submitting ? "Saving..." : "✓ Save No-Show Reason"}
+          </button>
+        </div>
+      `,
+    };
+  }
+
   return { html: "", sizeClass: "" };
 }
 
@@ -1053,6 +1151,11 @@ export function renderPrintSheet(state) {
             <td>${escapeHtml(reasonText)}</td>
             <td>${escapeHtml(b.station)}</td>
             <td>${escapeHtml(b.status)}</td>
+            <td>${
+              b.status === "No-Show" && b.noShowReason
+                ? `<strong>No-Show:</strong> ${escapeHtml(b.noShowReason)}${b.notes ? `<br />${escapeHtml(b.notes)}` : ""}`
+                : escapeHtml(b.notes || "")
+            }</td>
           </tr>
         `;
       })
@@ -1088,12 +1191,13 @@ export function renderPrintSheet(state) {
             <th>Lab Skill</th>
             <th>Station</th>
             <th>Status</th>
+            <th>Notes / No-Show Reason</th>
           </tr>
         </thead>
         <tbody>
           ${
             rows ||
-            `<tr><td colspan="8" style="text-align:center;padding:14px;">No student sign-ups match the selected filters.</td></tr>`
+            `<tr><td colspan="9" style="text-align:center;padding:14px;">No student sign-ups match the selected filters.</td></tr>`
           }
         </tbody>
       </table>
@@ -1136,7 +1240,11 @@ export function renderPrintSheet(state) {
           <td>${escapeHtml(reasonText)}</td>
           <td>${escapeHtml(b.station)}</td>
           <td>${escapeHtml(b.status)}</td>
-          <td>${escapeHtml(b.notes || "")}</td>
+          <td>${
+            b.status === "No-Show" && b.noShowReason
+              ? `<strong>No-Show:</strong> ${escapeHtml(b.noShowReason)}${b.notes ? `<br />${escapeHtml(b.notes)}` : ""}`
+              : escapeHtml(b.notes || "")
+          }</td>
         </tr>
       `;
     })
@@ -1155,7 +1263,11 @@ export function renderPrintSheet(state) {
           <td>${escapeHtml(reasonText)}</td>
           <td>${escapeHtml(b.station)}</td>
           <td>${escapeHtml(b.status)}</td>
-          <td>${escapeHtml(b.notes || "")}</td>
+          <td>${
+            b.status === "No-Show" && b.noShowReason
+              ? `<strong>No-Show:</strong> ${escapeHtml(b.noShowReason)}${b.notes ? `<br />${escapeHtml(b.notes)}` : ""}`
+              : escapeHtml(b.notes || "")
+          }</td>
         </tr>
       `;
     })

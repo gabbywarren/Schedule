@@ -944,7 +944,7 @@ async function handleGetSchedule(url, request, env) {
   const [bookingsRes, blocksRes, settingsMap] = await Promise.all([
     env.DB.prepare(
       `SELECT id, campus_id, instructor_id, class_id, date, time_slot, duration_minutes, is_extra,
-              student_name, visit_reason, custom_reason, station, status, notes, created_at, updated_at
+              student_name, visit_reason, custom_reason, station, status, no_show_reason, notes, created_at, updated_at
        FROM bookings
        WHERE class_id = ? AND date >= ? AND date <= ?
        ORDER BY date ASC, is_extra ASC, time_slot ASC, created_at ASC`
@@ -976,6 +976,7 @@ async function handleGetSchedule(url, request, env) {
     customReason: b.custom_reason,
     station: b.station,
     status: b.status,
+    noShowReason: b.no_show_reason || "",
     notes: b.notes,
     createdAt: b.created_at,
     updatedAt: b.updated_at,
@@ -1145,6 +1146,7 @@ async function handleCreateBooking(request, env) {
         customReason: trimmedCustom,
         station,
         status: "Scheduled",
+        noShowReason: "",
         notes: trimmedNotes,
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -1266,6 +1268,7 @@ async function handleUpdateBooking(bookingId, request, env) {
       customReason,
       station,
       status: existing.status,
+      noShowReason: existing.no_show_reason || "",
       notes,
       createdAt: existing.created_at,
       updatedAt: nowIso,
@@ -1286,11 +1289,16 @@ async function handleUpdateBookingStatus(bookingId, request, env) {
   const body = await readJsonBody(request);
   const status = body?.status;
   if (!STATUSES.includes(status)) return errorResponse("Invalid status value.");
+  const rawReason = String(body?.noShowReason ?? "").trim().slice(0, 300);
+  if (status === "No-Show" && !rawReason) {
+    return errorResponse("Please enter the reason why the procedure was not completed.", 400);
+  }
+  const savedReason = status === "No-Show" ? rawReason : "";
   const nowIso = new Date().toISOString();
-  await env.DB.prepare("UPDATE bookings SET status = ?, updated_at = ? WHERE id = ?")
-    .bind(status, nowIso, bookingId)
+  await env.DB.prepare("UPDATE bookings SET status = ?, no_show_reason = ?, updated_at = ? WHERE id = ?")
+    .bind(status, savedReason, nowIso, bookingId)
     .run();
-  return jsonResponse({ id: bookingId, status, updatedAt: nowIso });
+  return jsonResponse({ id: bookingId, status, noShowReason: savedReason, updatedAt: nowIso });
 }
 
 async function handleDeleteBooking(bookingId, request, env) {
@@ -1442,7 +1450,7 @@ async function handleCoordinatorBookings(url, request, env) {
 
   const sql = `
     SELECT b.id, b.campus_id, b.instructor_id, b.class_id, b.date, b.time_slot, b.duration_minutes, b.is_extra,
-           b.student_name, b.visit_reason, b.custom_reason, b.station, b.status, b.notes, b.created_at, b.updated_at,
+           b.student_name, b.visit_reason, b.custom_reason, b.station, b.status, b.no_show_reason, b.notes, b.created_at, b.updated_at,
            i.name AS instructor_name
     FROM bookings b
     LEFT JOIN instructors i ON i.id = b.instructor_id
@@ -1473,6 +1481,7 @@ async function handleCoordinatorBookings(url, request, env) {
       customReason: b.custom_reason,
       station: b.station,
       status: b.status,
+      noShowReason: b.no_show_reason || "",
       notes: b.notes,
       createdAt: b.created_at,
       updatedAt: b.updated_at,
@@ -1488,6 +1497,7 @@ async function handleCoordinatorBookings(url, request, env) {
         b.instructorName.toLowerCase().includes(q) ||
         b.campusName.toLowerCase().includes(q) ||
         b.station.toLowerCase().includes(q) ||
+        (b.noShowReason || "").toLowerCase().includes(q) ||
         (b.notes || "").toLowerCase().includes(q)
     );
   }

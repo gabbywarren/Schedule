@@ -53,6 +53,12 @@ export const VISIT_REASONS = [
 export const STATIONS = ["Exam Room 1", "Exam Room 2", "Phlebotomy Chair"];
 export const EXTRA_STATIONS = ["First Available", "Exam Room 1", "Exam Room 2", "Phlebotomy Chair"];
 export const STATUSES = ["Scheduled", "Checked In", "Completed", "No-Show"];
+export const NO_SHOW_QUICK_REASONS = [
+  "Student did not arrive for scheduled slot",
+  "Not prepared for procedure / skills check-off",
+  "Missing required supplies or clinical attire",
+  "Procedure not completed within allotted time",
+];
 export const BLOCK_REASONS = [
   "Lecture Only",
   "Exam Day",

@@ -53,6 +53,7 @@ function getDayBookings(state, date = state.selectedDate) {
       b.visitReason.toLowerCase().includes(query) ||
       (b.customReason || "").toLowerCase().includes(query) ||
       b.station.toLowerCase().includes(query) ||
+      (b.noShowReason || "").toLowerCase().includes(query) ||
       (b.notes || "").toLowerCase().includes(query)
     );
   });
@@ -869,7 +870,17 @@ function renderCoordinatorAllSignUps(state) {
                   ).join("")}
                 </select>
               </td>
-              <td style="max-width:200px;font-size:11.5px;color:var(--text-secondary);">${escapeHtml(b.notes || "—")}</td>
+              <td style="max-width:240px;font-size:11.5px;color:var(--text-secondary);">
+                ${
+                  b.status === "No-Show"
+                    ? `<div class="coord-noshow-note">
+                        <strong>⚠ No-Show:</strong> ${escapeHtml(b.noShowReason || "No reason recorded")}
+                        <button type="button" class="noshow-edit-link" data-action="open-noshow-reason" data-booking-id="${escapeHtml(b.id)}">Edit</button>
+                      </div>`
+                    : ""
+                }
+                ${b.notes ? `<div>${escapeHtml(b.notes)}</div>` : b.status === "No-Show" ? "" : "—"}
+              </td>
             </tr>
           `;
         })
@@ -1024,7 +1035,7 @@ function renderCoordinatorAllSignUps(state) {
                 <th>Lab Skill</th>
                 <th>Station</th>
                 <th>Status</th>
-                <th>Notes</th>
+                <th>Notes / No-Show Reason</th>
               </tr>
             </thead>
             <tbody>${rowsHtml}</tbody>
@@ -1193,6 +1204,21 @@ function renderAppointmentCard(booking, isInstructor, canEditDate) {
         <span class="station-badge">🏥 ${escapeHtml(booking.station)}</span>
       </div>
       ${
+        booking.status === "No-Show"
+          ? `<div class="appt-noshow-reason">
+              <div>
+                <strong>⚠ No-Show / Not Completed:</strong>
+                ${escapeHtml(booking.noShowReason || "No reason recorded")}
+              </div>
+              ${
+                isInstructor
+                  ? `<button type="button" class="noshow-edit-link" data-action="open-noshow-reason" data-booking-id="${escapeHtml(booking.id)}">Edit Reason</button>`
+                  : ""
+              }
+            </div>`
+          : ""
+      }
+      ${
         booking.notes
           ? `<div class="appt-notes"><strong>Note:</strong> ${escapeHtml(booking.notes)}</div>`
           : ""
@@ -1268,6 +1294,21 @@ function renderExtraQueueCard(booking, queuePos, isInstructor, canEditDate) {
         <span class="reason-badge ${reasonClass}">${escapeHtml(reasonDisplay)}</span>
         <span class="station-badge">🏥 ${escapeHtml(booking.station)}</span>
       </div>
+      ${
+        booking.status === "No-Show"
+          ? `<div class="appt-noshow-reason">
+              <div>
+                <strong>⚠ No-Show / Not Completed:</strong>
+                ${escapeHtml(booking.noShowReason || "No reason recorded")}
+              </div>
+              ${
+                isInstructor
+                  ? `<button type="button" class="noshow-edit-link" data-action="open-noshow-reason" data-booking-id="${escapeHtml(booking.id)}">Edit Reason</button>`
+                  : ""
+              }
+            </div>`
+          : ""
+      }
       ${
         booking.notes
           ? `<div class="appt-notes"><strong>Note:</strong> ${escapeHtml(booking.notes)}</div>`

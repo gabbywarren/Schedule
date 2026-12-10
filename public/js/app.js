@@ -443,6 +443,7 @@ function exportDailyRosterCsv() {
     "Lab Skill / Visit Reason",
     "Station",
     "Status",
+    "No-Show / Not Completed Reason",
     "Notes",
   ];
   let extraNum = 0;
@@ -462,6 +463,7 @@ function exportDailyRosterCsv() {
       b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason,
       b.station,
       b.status,
+      b.status === "No-Show" ? b.noShowReason || "" : "",
       b.notes || "",
     ];
   });
@@ -484,6 +486,7 @@ function exportCoordinatorCsv() {
     "Lab Skill / Visit Reason",
     "Station",
     "Status",
+    "No-Show / Not Completed Reason",
     "Notes",
   ];
   const rows = (r.bookings || []).map((b) => {
@@ -500,6 +503,7 @@ function exportCoordinatorCsv() {
       b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason,
       b.station,
       b.status,
+      b.status === "No-Show" ? b.noShowReason || "" : "",
       b.notes || "",
     ];
   });
@@ -903,6 +907,39 @@ document.addEventListener("click", async (e) => {
       els.printSheet.innerHTML = renderPrintSheet(state);
       window.print();
       break;
+
+    case "open-noshow-reason": {
+      if (!state.auth.canManageSchedule) return;
+      const bookingId = target.dataset.bookingId;
+      const booking =
+        state.bookings.find((x) => x.id === bookingId) ||
+        state.coordinatorReport.bookings.find((x) => x.id === bookingId);
+      if (!booking) return;
+      state.modal = {
+        type: "no-show-reason",
+        bookingId,
+        booking,
+        reason: booking.noShowReason || "",
+        error: "",
+        submitting: false,
+      };
+      renderAll();
+      setTimeout(() => document.getElementById("noShowReasonInput")?.focus(), 20);
+      break;
+    }
+
+    case "fill-noshow-reason": {
+      const inp = document.getElementById("noShowReasonInput");
+      if (inp) {
+        inp.value = target.dataset.reason || "";
+        if (state.modal?.type === "no-show-reason") {
+          state.modal.reason = inp.value;
+          state.modal.error = "";
+        }
+        inp.focus();
+      }
+      break;
+    }
   }
 });
 
@@ -943,21 +980,46 @@ document.addEventListener("change", async (e) => {
   }
 
   if (action === "change-status") {
+    const bookingId = target.dataset.bookingId;
+    const newStatus = target.value;
+    const booking =
+      state.bookings.find((x) => x.id === bookingId) ||
+      state.coordinatorReport.bookings.find((x) => x.id === bookingId);
+
+    if (newStatus === "No-Show") {
+      // Revert select display until instructor types and saves the reason
+      if (booking) target.value = booking.status;
+      state.modal = {
+        type: "no-show-reason",
+        bookingId,
+        booking,
+        reason: booking?.noShowReason || "",
+        error: "",
+        submitting: false,
+      };
+      renderAll();
+      setTimeout(() => document.getElementById("noShowReasonInput")?.focus(), 20);
+      return;
+    }
+
     try {
-      await api.updateBookingStatus(target.dataset.bookingId, target.value);
-      const b = state.bookings.find((x) => x.id === target.dataset.bookingId);
-      if (b) b.status = target.value;
-      const cb = state.coordinatorReport.bookings.find((x) => x.id === target.dataset.bookingId);
+      await api.updateBookingStatus(bookingId, newStatus, "");
+      const b = state.bookings.find((x) => x.id === bookingId);
+      if (b) {
+        b.status = newStatus;
+        b.noShowReason = "";
+      }
+      const cb = state.coordinatorReport.bookings.find((x) => x.id === bookingId);
       if (cb) {
-        cb.status = target.value;
-        // Refresh summary counts cleanly
+        cb.status = newStatus;
+        cb.noShowReason = "";
         const list = state.coordinatorReport.bookings;
         state.coordinatorReport.summary.scheduledCount = list.filter((x) => x.status === "Scheduled").length;
         state.coordinatorReport.summary.checkedInCount = list.filter((x) => x.status === "Checked In").length;
         state.coordinatorReport.summary.completedCount = list.filter((x) => x.status === "Completed").length;
         state.coordinatorReport.summary.noShowCount = list.filter((x) => x.status === "No-Show").length;
       }
-      showToast(`Status updated to "${target.value}".`);
+      showToast(`Status updated to "${newStatus}".`);
       renderAll();
     } catch (err) {
       showToast(err.message, "error");
@@ -1211,6 +1273,53 @@ document.addEventListener("submit", async (e) => {
       state.modal.submitting = false;
       state.modal.error = err.message;
       renderAll();
+    }
+    return;
+  }
+
+  if (action === "submit-no-show-reason" && state.modal) {
+    const bookingId = String(fd.get("bookingId") || state.modal.bookingId || "").trim();
+    const reason = String(fd.get("noShowReason") || "").trim();
+    if (!reason) {
+      state.modal.reason = "";
+      state.modal.error = "Please enter the reason why the procedure was not completed.";
+      renderAll();
+      setTimeout(() => document.getElementById("noShowReasonInput")?.focus(), 20);
+      return;
+    }
+    state.modal.reason = reason;
+    state.modal.submitting = true;
+    state.modal.error = "";
+    renderAll();
+    try {
+      const res = await api.updateBookingStatus(bookingId, "No-Show", reason);
+      const savedReason = res.noShowReason || reason;
+      const b = state.bookings.find((x) => x.id === bookingId);
+      if (b) {
+        b.status = "No-Show";
+        b.noShowReason = savedReason;
+      }
+      const cb = state.coordinatorReport.bookings.find((x) => x.id === bookingId);
+      if (cb) {
+        cb.status = "No-Show";
+        cb.noShowReason = savedReason;
+        const list = state.coordinatorReport.bookings;
+        state.coordinatorReport.summary.scheduledCount = list.filter((x) => x.status === "Scheduled").length;
+        state.coordinatorReport.summary.checkedInCount = list.filter((x) => x.status === "Checked In").length;
+        state.coordinatorReport.summary.completedCount = list.filter((x) => x.status === "Completed").length;
+        state.coordinatorReport.summary.noShowCount = list.filter((x) => x.status === "No-Show").length;
+      }
+      state.modal = null;
+      showToast('Marked as "No-Show" with reason recorded.');
+      renderAll();
+    } catch (err) {
+      if (state.modal) {
+        state.modal.submitting = false;
+        state.modal.error = err.message;
+        renderAll();
+      } else {
+        showToast(err.message, "error");
+      }
     }
     return;
   }

@@ -104,10 +104,10 @@ export const api = {
     });
   },
 
-  updateBookingStatus(bookingId, status) {
+  updateBookingStatus(bookingId, status, noShowReason = "") {
     return request(`/api/bookings/${encodeURIComponent(bookingId)}/status`, {
       method: "PATCH",
-      body: { status },
+      body: { status, noShowReason },
     });
   },
 
