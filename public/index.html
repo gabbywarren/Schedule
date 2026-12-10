@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MTECH MA Clinical Lab Scheduler — MTECHCare</title>
+  <link rel="stylesheet" href="/styles/theme.css" />
+  <link rel="stylesheet" href="/styles/print.css" media="print" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Global EHR Header Bar -->
+    <header id="globalHeader" class="global-header"></header>
+
+    <!-- Secondary Workspace / Context Strip -->
+    <div id="workspaceStrip" class="workspace-strip"></div>
+
+    <!-- Main Two-Column Clinical Frame -->
+    <div class="clinical-frame">
+      <aside id="leftSidebar" class="left-sidebar"></aside>
+      <main id="mainWorkspace" class="main-workspace">
+        <div class="loading-state">
+          <div class="spinner"></div>
+          <p>Connecting to MTECH Clinical Lab Scheduler...</p>
+        </div>
+      </main>
+    </div>
+
+    <!-- Sticky Bottom Action Bar -->
+    <footer id="bottomBar" class="bottom-bar"></footer>
+  </div>
+
+  <!-- Slide-Over Intake Drawer Overlay -->
+  <div id="drawerBackdrop" class="overlay-backdrop hidden" aria-hidden="true"></div>
+  <aside id="intakeDrawer" class="intake-drawer hidden" role="dialog" aria-modal="true" aria-labelledby="drawerTitle"></aside>
+
+  <!-- Centered Modal Overlay (PIN, Edit Instructors, Lab Settings, Block Lab Time, Roster Preview, Confirm) -->
+  <div id="modalBackdrop" class="overlay-backdrop hidden" aria-hidden="true"></div>
+  <div id="modalContainer" class="modal-container hidden" role="dialog" aria-modal="true"></div>
+
+  <!-- Toast Notification Region -->
+  <div id="toastRegion" class="toast-region" aria-live="polite"></div>
+
+  <!-- Dedicated Print-Only Daily Clinic Roster Sheet -->
+  <section id="printSheet" class="print-sheet" aria-hidden="true"></section>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

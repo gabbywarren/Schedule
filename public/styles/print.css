@@ -1,0 +1,118 @@
+/* ==========================================================================
+   MTECH MA Clinical Lab Scheduler — Print / PDF Daily Roster (MTECH Maroon & Silver)
+   ========================================================================== */
+
+@media print {
+  @page {
+    size: letter portrait;
+    margin: 0.5in;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 11pt;
+  }
+
+  .app-shell,
+  .overlay-backdrop,
+  .intake-drawer,
+  .modal-container,
+  .toast-region {
+    display: none !important;
+  }
+
+  .print-sheet {
+    display: block !important;
+    width: 100%;
+    color: #18181b;
+  }
+
+  .print-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    border-bottom: 2.5px solid #6d0020;
+    padding-bottom: 10px;
+    margin-bottom: 14px;
+  }
+
+  .print-brand {
+    font-size: 16pt;
+    font-weight: 900;
+    color: #6d0020;
+    margin: 0;
+  }
+
+  .print-title {
+    font-size: 13pt;
+    font-weight: 700;
+    color: #18181b;
+    margin: 2px 0 0;
+  }
+
+  .print-meta-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+    background: #f4f4f6 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+    border: 1px solid #c2c2c2;
+    padding: 8px 10px;
+    margin-bottom: 14px;
+    font-size: 9.5pt;
+  }
+
+  .print-meta-label {
+    display: block;
+    font-size: 8pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    color: #52525b;
+  }
+
+  .print-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 9.5pt;
+    margin-bottom: 20px;
+  }
+
+  .print-table th,
+  .print-table td {
+    border: 1px solid #9ca3af;
+    padding: 6px 8px;
+    text-align: left;
+    vertical-align: top;
+  }
+
+  .print-table th {
+    background: #fbf2f5 !important;
+    color: #4f0017 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+    font-weight: 700;
+  }
+
+  .print-blocked-row td {
+    background: #fef9c3 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+    font-style: italic;
+  }
+
+  .print-signoff {
+    margin-top: 28px;
+    display: grid;
+    grid-template-columns: 2fr 1fr;
+    gap: 28px;
+    font-size: 9.5pt;
+  }
+
+  .print-sig-line {
+    border-top: 1px solid #18181b;
+    padding-top: 4px;
+    margin-top: 26px;
+  }
+}

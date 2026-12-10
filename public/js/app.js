@@ -1,0 +1,1284 @@
+/**
+ * MTECH MA Clinical Lab Scheduler — Application Controller
+ * Role-scoped access:
+ *  - Program Coordinator (Master PIN): All 5 campuses, 3-month all-sign-ups report, Share Links & Codes, settings
+ *  - Private Instructor Link (?inst=<token>): Strictly own class(es) only (no other instructors/campuses)
+ *  - Student Class Link (?class=<token>) or Class Code: Strictly own single class, same-day booking only
+ */
+
+import { api, setAccessTokens } from "./api.js";
+import { getSuggestedDuration } from "./config.js";
+import {
+  addDays,
+  getWeekDates,
+  parseIsoDate,
+  formatLocalClock,
+  formatSlotRange,
+  downloadCsvFile,
+  generateClassSlots,
+  canFitDurationInClass,
+} from "./dateSlots.js";
+import {
+  renderGlobalHeader,
+  renderWorkspaceStrip,
+  renderLeftSidebar,
+  renderMainWorkspace,
+  renderBottomBar,
+  getSelectedCampus,
+  getSelectedInstructor,
+  getSelectedClass,
+} from "./renderers.js";
+import { renderIntakeDrawer, renderModal, renderPrintSheet } from "./modals.js";
+
+const state = {
+  today: "",
+  minBookDate: "",
+  maxBookDate: "",
+  maxBlockDate: "",
+  purgeCutoffDate: "",
+  campuses: [],
+  instructors: [],
+  settings: {
+    slotDurationMinutes: 10,
+    allowedDurations: [10, 20],
+    stationsPerSlot: 1,
+    sameDayOnly: true,
+    pinConfigured: false,
+  },
+  auth: {
+    role: "guest",
+    isCoordinator: false,
+    canManageSchedule: false,
+    isInstructor: false,
+    scopedInstructorId: null,
+    scopedCampusId: null,
+    scopedClassId: null,
+    classCode: null,
+    invalidToken: false,
+  },
+  portalEntry: {
+    classCode: "",
+    error: "",
+    submitting: false,
+  },
+  coordinatorView: "schedules", // "schedules" | "all-signups"
+  coordinatorReport: {
+    loading: false,
+    presetDays: 90,
+    startDate: "",
+    endDate: "",
+    campusId: "",
+    instructorId: "",
+    classId: "",
+    status: "",
+    listType: "",
+    q: "",
+    summary: {
+      total: 0,
+      uniqueStudents: 0,
+      regularCount: 0,
+      extrasCount: 0,
+      scheduledCount: 0,
+      checkedInCount: 0,
+      completedCount: 0,
+      noShowCount: 0,
+    },
+    bookings: [],
+  },
+  selectedCampusId: "lehi",
+  selectedInstructorId: null,
+  selectedClassId: null,
+  selectedDate: "",
+  showMonthPicker: false,
+  calendarYear: 2026,
+  calendarMonth: 0,
+  searchQuery: "",
+  campusAvailability: {},
+  bookings: [],
+  blockedTimes: [],
+  drawer: null,
+  modal: null,
+  pendingCoordinatorAction: null,
+  isSyncing: false,
+  lastSyncClock: "",
+};
+
+const els = {
+  globalHeader: document.getElementById("globalHeader"),
+  workspaceStrip: document.getElementById("workspaceStrip"),
+  leftSidebar: document.getElementById("leftSidebar"),
+  mainWorkspace: document.getElementById("mainWorkspace"),
+  bottomBar: document.getElementById("bottomBar"),
+  drawerBackdrop: document.getElementById("drawerBackdrop"),
+  intakeDrawer: document.getElementById("intakeDrawer"),
+  modalBackdrop: document.getElementById("modalBackdrop"),
+  modalContainer: document.getElementById("modalContainer"),
+  toastRegion: document.getElementById("toastRegion"),
+  printSheet: document.getElementById("printSheet"),
+};
+
+function showToast(message, type = "success") {
+  const toast = document.createElement("div");
+  toast.className = `toast ${type}`;
+  toast.textContent = message;
+  els.toastRegion.appendChild(toast);
+  setTimeout(() => toast.remove(), 3600);
+}
+
+async function copyToClipboard(text, label = "Link") {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    showToast(`${label} copied to clipboard.`, "info");
+  } catch {
+    showToast(`Could not copy automatically — select the text and press Ctrl/Cmd+C.`, "error");
+  }
+}
+
+function syncAccessTokensFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const instToken = (params.get("inst") || "").trim();
+  const studentToken = (params.get("class") || "").trim();
+  if (instToken) {
+    setAccessTokens({ instructorToken: instToken });
+  } else if (studentToken) {
+    setAccessTokens({ studentToken });
+  } else {
+    setAccessTokens({});
+  }
+}
+
+function renderAll() {
+  els.globalHeader.innerHTML = renderGlobalHeader(state);
+  els.workspaceStrip.innerHTML = renderWorkspaceStrip(state);
+  els.leftSidebar.innerHTML = renderLeftSidebar(state);
+  els.mainWorkspace.innerHTML = renderMainWorkspace(state);
+  els.bottomBar.innerHTML = renderBottomBar(state);
+  els.printSheet.innerHTML = renderPrintSheet(state);
+
+  if (state.drawer) {
+    els.drawerBackdrop.classList.remove("hidden");
+    els.intakeDrawer.classList.remove("hidden");
+    els.intakeDrawer.innerHTML = renderIntakeDrawer(state);
+  } else {
+    els.drawerBackdrop.classList.add("hidden");
+    els.intakeDrawer.classList.add("hidden");
+    els.intakeDrawer.innerHTML = "";
+  }
+
+  if (state.modal) {
+    const { html, sizeClass } = renderModal(state);
+    els.modalBackdrop.classList.remove("hidden");
+    els.modalContainer.classList.remove("hidden", "narrow", "wide");
+    if (sizeClass) els.modalContainer.classList.add(sizeClass);
+    els.modalContainer.innerHTML = html;
+  } else {
+    els.modalBackdrop.classList.add("hidden");
+    els.modalContainer.classList.add("hidden", "narrow", "wide");
+    els.modalContainer.innerHTML = "";
+  }
+}
+
+function renderHeaderOnly() {
+  els.globalHeader.innerHTML = renderGlobalHeader(state);
+}
+
+async function loadBootstrap(preserveSelection = false) {
+  state.isSyncing = true;
+  renderHeaderOnly();
+  try {
+    const data = await api.bootstrap();
+    state.today = data.today;
+    state.minBookDate = data.minBookDate;
+    state.maxBookDate = data.maxBookDate;
+    state.maxBlockDate = data.maxBlockDate || addDays(data.today, 90);
+    state.purgeCutoffDate = data.purgeCutoffDate;
+    state.campuses = data.campuses || [];
+    state.instructors = data.instructors || [];
+    state.settings = data.settings;
+    state.auth = data.auth;
+
+    if (!preserveSelection || !state.selectedDate) {
+      state.selectedDate = data.today;
+      const dt = parseIsoDate(data.today);
+      state.calendarYear = dt.getUTCFullYear();
+      state.calendarMonth = dt.getUTCMonth();
+    }
+
+    if (!state.coordinatorReport.startDate) {
+      state.coordinatorReport.startDate = data.purgeCutoffDate;
+      state.coordinatorReport.endDate = data.today;
+    }
+
+    // Enforce scoped selections for Instructor & Student roles
+    if (state.auth.role === "instructor") {
+      const inst = state.instructors[0];
+      if (inst) {
+        state.selectedCampusId = inst.campusId;
+        state.selectedInstructorId = inst.id;
+        const validClass = inst.classes.find((c) => c.id === state.selectedClassId);
+        state.selectedClassId = validClass ? validClass.id : inst.classes[0]?.id || null;
+      }
+      state.coordinatorView = "schedules";
+    } else if (state.auth.role === "student") {
+      const inst = state.instructors[0];
+      if (inst) {
+        state.selectedCampusId = inst.campusId;
+        state.selectedInstructorId = inst.id;
+        state.selectedClassId = inst.classes[0]?.id || null;
+      }
+      state.selectedDate = data.today;
+      state.showMonthPicker = false;
+      state.coordinatorView = "schedules";
+    } else if (state.auth.role === "guest") {
+      state.selectedInstructorId = null;
+      state.selectedClassId = null;
+      state.bookings = [];
+      state.blockedTimes = [];
+      state.campusAvailability = {};
+      state.coordinatorView = "schedules";
+    } else if (state.auth.role === "coordinator") {
+      if (!state.campuses.some((c) => c.id === state.selectedCampusId)) {
+        state.selectedCampusId = state.campuses[0]?.id || "lehi";
+      }
+    }
+
+    state.lastSyncClock = formatLocalClock();
+  } finally {
+    state.isSyncing = false;
+  }
+}
+
+async function loadCampusAvailability() {
+  if (!state.auth.isCoordinator) {
+    renderAll();
+    return;
+  }
+  state.isSyncing = true;
+  renderHeaderOnly();
+  try {
+    const data = await api.getAvailability(state.selectedCampusId, state.today);
+    state.campusAvailability = data.byClass || {};
+    state.lastSyncClock = formatLocalClock();
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    state.isSyncing = false;
+    renderAll();
+  }
+}
+
+async function loadActiveSchedule() {
+  const cls = getSelectedClass(state);
+  if (!cls) {
+    renderAll();
+    return;
+  }
+
+  let startDate = state.today;
+  let endDate = state.today;
+  if (state.auth.role !== "student") {
+    const weekDays = getWeekDates(state.selectedDate);
+    const weekStart = weekDays[0].date;
+    const weekEnd = weekDays[weekDays.length - 1].date;
+    const monthFirst = `${state.calendarYear}-${String(state.calendarMonth + 1).padStart(2, "0")}-01`;
+    const monthEnd = addDays(monthFirst, 42);
+    startDate = weekStart < monthFirst ? weekStart : monthFirst;
+    endDate = weekEnd > monthEnd ? weekEnd : monthEnd;
+  } else {
+    state.selectedDate = state.today;
+  }
+
+  state.isSyncing = true;
+  renderHeaderOnly();
+  try {
+    const data = await api.getSchedule(cls.id, startDate, endDate);
+    state.bookings = data.bookings || [];
+    state.blockedTimes = data.blockedTimes || [];
+    if (data.settings) state.settings = { ...state.settings, ...data.settings };
+    state.lastSyncClock = formatLocalClock();
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    state.isSyncing = false;
+    renderAll();
+  }
+}
+
+async function loadCoordinatorReport() {
+  if (!state.auth.isCoordinator) return;
+  const r = state.coordinatorReport;
+  r.loading = true;
+  state.isSyncing = true;
+  renderAll();
+  try {
+    const data = await api.getCoordinatorBookings({
+      startDate: r.startDate || state.purgeCutoffDate,
+      endDate: r.endDate || state.today,
+      campusId: r.campusId,
+      instructorId: r.instructorId,
+      classId: r.classId,
+      status: r.status,
+      listType: r.listType,
+      q: r.q,
+    });
+    r.startDate = data.startDate;
+    r.endDate = data.endDate;
+    r.summary = data.summary || r.summary;
+    r.bookings = data.bookings || [];
+    state.lastSyncClock = formatLocalClock();
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    r.loading = false;
+    state.isSyncing = false;
+    renderAll();
+  }
+}
+
+async function loadInitialRoleData() {
+  if (state.auth.role === "instructor" || state.auth.role === "student") {
+    await loadActiveSchedule();
+  } else if (state.auth.role === "coordinator") {
+    if (state.coordinatorView === "all-signups") {
+      await loadCoordinatorReport();
+    } else if (state.selectedInstructorId) {
+      await loadActiveSchedule();
+    } else {
+      await loadCampusAvailability();
+    }
+  } else {
+    renderAll();
+  }
+}
+
+function requireCoordinator(callback) {
+  if (state.auth.isCoordinator) {
+    callback();
+    return;
+  }
+  state.pendingCoordinatorAction = callback;
+  state.modal = {
+    type: state.settings.pinConfigured ? "pin-login" : "pin-setup",
+    error: "",
+    submitting: false,
+  };
+  renderAll();
+  setTimeout(() => document.getElementById("pinInput")?.focus(), 20);
+}
+
+function openBookingDrawer(timeSlot = "", isExtra = false) {
+  const cls = getSelectedClass(state);
+  if (!cls) return;
+  if (state.selectedDate !== state.today) {
+    showToast(`Same-day booking only — switch to today (${state.today}) to sign up.`, "info");
+    return;
+  }
+  const slots = generateClassSlots(cls);
+  state.drawer = {
+    editingId: null,
+    isExtra: Boolean(isExtra),
+    date: state.today,
+    timeSlot: isExtra ? "EXTRA" : (timeSlot || slots[0]?.timeSlot || cls.startTime),
+    durationMinutes: 10,
+    manualDurationChoice: false,
+    studentName: "",
+    visitReason: "",
+    customReason: "",
+    station: isExtra ? "First Available" : "",
+    notes: "",
+    error: "",
+    submitting: false,
+  };
+  renderAll();
+  setTimeout(() => document.getElementById("intakeStudentName")?.focus(), 20);
+}
+
+function openRescheduleDrawer(bookingId) {
+  const b = state.bookings.find((x) => x.id === bookingId);
+  if (!b) return;
+  state.drawer = {
+    editingId: b.id,
+    isExtra: Boolean(b.isExtra),
+    date: state.today,
+    timeSlot: b.isExtra ? "EXTRA" : b.timeSlot,
+    durationMinutes: Number(b.durationMinutes) === 20 ? 20 : 10,
+    manualDurationChoice: true,
+    studentName: b.studentName,
+    visitReason: b.visitReason,
+    customReason: b.customReason || "",
+    station: b.station,
+    notes: b.notes || "",
+    error: "",
+    submitting: false,
+  };
+  renderAll();
+}
+
+function exportDailyRosterCsv() {
+  const campus = getSelectedCampus(state);
+  const inst = getSelectedInstructor(state);
+  const cls = getSelectedClass(state);
+  if (!campus || !inst || !cls) return;
+  const dayBookings = state.bookings.filter((b) => b.date === state.selectedDate);
+  const headers = [
+    "Campus",
+    "Instructor",
+    "Class Session",
+    "Date",
+    "List Type",
+    "Time Slot",
+    "Duration (min)",
+    "Student Name",
+    "Lab Skill / Visit Reason",
+    "Station",
+    "Status",
+    "Notes",
+  ];
+  let extraNum = 0;
+  const rows = dayBookings.map((b) => {
+    const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
+    const listType = b.isExtra ? `Extras #${++extraNum}` : "Regular Slot";
+    const timeLabel = b.isExtra ? "Standby Queue" : formatSlotRange(b.timeSlot, dur);
+    return [
+      campus.name,
+      inst.name,
+      cls.label,
+      b.date,
+      listType,
+      timeLabel,
+      String(dur),
+      b.studentName,
+      b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason,
+      b.station,
+      b.status,
+      b.notes || "",
+    ];
+  });
+  const filename = `MTECH-Lab-Roster-${campus.name}-${state.selectedDate}.csv`;
+  downloadCsvFile(filename, headers, rows);
+  showToast(`Exported ${filename}`, "info");
+}
+
+function exportCoordinatorCsv() {
+  const r = state.coordinatorReport;
+  const headers = [
+    "Date",
+    "Campus",
+    "Instructor",
+    "Class Session",
+    "List Type",
+    "Time Slot",
+    "Duration (min)",
+    "Student Name",
+    "Lab Skill / Visit Reason",
+    "Station",
+    "Status",
+    "Notes",
+  ];
+  const rows = (r.bookings || []).map((b) => {
+    const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
+    return [
+      b.date,
+      b.campusName,
+      b.instructorName,
+      b.classLabel,
+      b.isExtra ? "Extras Queue" : "Regular Slot",
+      b.isExtra ? "Standby Queue" : formatSlotRange(b.timeSlot, dur),
+      String(dur),
+      b.studentName,
+      b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason,
+      b.station,
+      b.status,
+      b.notes || "",
+    ];
+  });
+  const filename = `MTECH-Coordinator-SignUps-${r.startDate}-to-${r.endDate}.csv`;
+  downloadCsvFile(filename, headers, rows);
+  showToast(`Exported ${filename}`, "info");
+}
+
+function syncDrawerFromForm() {
+  const form = document.getElementById("intakeForm");
+  if (!form || !state.drawer) return;
+  const fd = new FormData(form);
+  state.drawer.studentName = String(fd.get("studentName") || "");
+  state.drawer.date = state.today;
+  state.drawer.timeSlot = String(fd.get("timeSlot") || state.drawer.timeSlot);
+  const durVal = Number(fd.get("durationMinutes"));
+  if (durVal === 10 || durVal === 20) state.drawer.durationMinutes = durVal;
+  state.drawer.visitReason = String(fd.get("visitReason") || "");
+  state.drawer.customReason = String(fd.get("customReason") || state.drawer.customReason || "");
+  state.drawer.station = String(fd.get("station") || state.drawer.station || "");
+  state.drawer.notes = String(fd.get("notes") || "");
+  state.drawer.error = "";
+}
+
+let coordSearchTimer = null;
+
+/* ---------------- Delegated Click Events ---------------- */
+
+document.addEventListener("click", async (e) => {
+  const target = e.target.closest("[data-action]");
+  if (!target) return;
+  const action = target.dataset.action;
+
+  switch (action) {
+    case "select-campus":
+      if (!state.auth.isCoordinator) return;
+      state.coordinatorView = "schedules";
+      state.selectedCampusId = target.dataset.campusId;
+      state.selectedInstructorId = null;
+      state.selectedClassId = null;
+      state.searchQuery = "";
+      state.drawer = null;
+      await loadCampusAvailability();
+      break;
+
+    case "go-providers":
+      if (!state.auth.isCoordinator) return;
+      state.coordinatorView = "schedules";
+      state.selectedInstructorId = null;
+      state.selectedClassId = null;
+      state.searchQuery = "";
+      state.drawer = null;
+      await loadCampusAvailability();
+      break;
+
+    case "select-instructor": {
+      if (!state.auth.isCoordinator) return;
+      const inst = state.instructors.find((i) => i.id === target.dataset.instructorId);
+      if (!inst) return;
+      state.coordinatorView = "schedules";
+      state.selectedInstructorId = inst.id;
+      state.selectedClassId = target.dataset.classId || inst.classes[0]?.id || null;
+      state.selectedDate = state.today;
+      const dt = parseIsoDate(state.today);
+      state.calendarYear = dt.getUTCFullYear();
+      state.calendarMonth = dt.getUTCMonth();
+      state.searchQuery = "";
+      await loadActiveSchedule();
+      break;
+    }
+
+    case "select-class": {
+      if (state.auth.role === "student") return;
+      state.selectedClassId = target.dataset.classId;
+      state.drawer = null;
+      await loadActiveSchedule();
+      break;
+    }
+
+    case "leave-student-view":
+      window.history.replaceState({}, "", "/");
+      setAccessTokens({});
+      state.portalEntry = { classCode: "", error: "", submitting: false };
+      state.drawer = null;
+      state.modal = null;
+      await loadBootstrap(false);
+      await loadInitialRoleData();
+      break;
+
+    case "open-coordinator-report":
+      requireCoordinator(async () => {
+        state.coordinatorView = "all-signups";
+        state.drawer = null;
+        await loadCoordinatorReport();
+      });
+      break;
+
+    case "coord-range-preset": {
+      if (!state.auth.isCoordinator) return;
+      const days = Number(target.dataset.days);
+      state.coordinatorReport.presetDays = days;
+      state.coordinatorReport.startDate = days === 0 ? state.today : addDays(state.today, -days);
+      state.coordinatorReport.endDate = state.today;
+      await loadCoordinatorReport();
+      break;
+    }
+
+    case "coord-reset-filters":
+      if (!state.auth.isCoordinator) return;
+      state.coordinatorReport.presetDays = 90;
+      state.coordinatorReport.startDate = state.purgeCutoffDate;
+      state.coordinatorReport.endDate = state.today;
+      state.coordinatorReport.campusId = "";
+      state.coordinatorReport.instructorId = "";
+      state.coordinatorReport.classId = "";
+      state.coordinatorReport.status = "";
+      state.coordinatorReport.listType = "";
+      state.coordinatorReport.q = "";
+      await loadCoordinatorReport();
+      break;
+
+    case "export-coordinator-csv":
+      exportCoordinatorCsv();
+      break;
+
+    case "print-coordinator-report":
+      els.printSheet.innerHTML = renderPrintSheet(state);
+      window.print();
+      break;
+
+    case "open-share-links":
+      requireCoordinator(() => {
+        state.modal = { type: "share-links", busyId: "" };
+        renderAll();
+      });
+      break;
+
+    case "open-instructor-share":
+      if (state.auth.role === "instructor" || state.auth.isCoordinator) {
+        state.modal = { type: "instructor-share" };
+        renderAll();
+      }
+      break;
+
+    case "copy-text":
+      await copyToClipboard(target.dataset.copyValue || "", target.dataset.copyLabel || "Link");
+      break;
+
+    case "regenerate-token": {
+      if (!state.auth.isCoordinator) return;
+      const tokenType = target.dataset.tokenType;
+      const targetId = target.dataset.targetId;
+      if (!window.confirm("Regenerate this link/code? The previous link will stop working immediately.")) {
+        return;
+      }
+      if (state.modal) {
+        state.modal.busyId = targetId;
+        renderAll();
+      }
+      try {
+        await api.regenerateToken(
+          tokenType === "instructor"
+            ? { type: "instructor", instructorId: targetId }
+            : { type: "class", classId: targetId }
+        );
+        await loadBootstrap(true);
+        if (state.modal) state.modal.busyId = "";
+        showToast(
+          tokenType === "instructor"
+            ? "New private instructor link generated (old link revoked)."
+            : "New student link and class code generated (old link revoked)."
+        );
+        renderAll();
+      } catch (err) {
+        if (state.modal) state.modal.busyId = "";
+        showToast(err.message, "error");
+        renderAll();
+      }
+      break;
+    }
+
+    case "select-date": {
+      if (state.auth.role === "student") return;
+      const date = target.dataset.date;
+      if (!date) return;
+      state.selectedDate = date;
+      const dt = parseIsoDate(date);
+      state.calendarYear = dt.getUTCFullYear();
+      state.calendarMonth = dt.getUTCMonth();
+      await loadActiveSchedule();
+      break;
+    }
+
+    case "prev-week": {
+      if (state.auth.role === "student") return;
+      const next = addDays(state.selectedDate, -7);
+      state.selectedDate = next < state.purgeCutoffDate ? state.purgeCutoffDate : next;
+      const dt = parseIsoDate(state.selectedDate);
+      state.calendarYear = dt.getUTCFullYear();
+      state.calendarMonth = dt.getUTCMonth();
+      await loadActiveSchedule();
+      break;
+    }
+
+    case "next-week": {
+      if (state.auth.role === "student") return;
+      const maxNav = state.maxBlockDate || state.today;
+      const next = addDays(state.selectedDate, 7);
+      state.selectedDate = next > maxNav ? maxNav : next;
+      const dt = parseIsoDate(state.selectedDate);
+      state.calendarYear = dt.getUTCFullYear();
+      state.calendarMonth = dt.getUTCMonth();
+      await loadActiveSchedule();
+      break;
+    }
+
+    case "goto-today": {
+      state.selectedDate = state.today;
+      const dt = parseIsoDate(state.today);
+      state.calendarYear = dt.getUTCFullYear();
+      state.calendarMonth = dt.getUTCMonth();
+      await loadActiveSchedule();
+      break;
+    }
+
+    case "toggle-month-picker":
+      if (state.auth.role === "student") return;
+      state.showMonthPicker = !state.showMonthPicker;
+      if (state.showMonthPicker) {
+        const dt = parseIsoDate(state.selectedDate);
+        state.calendarYear = dt.getUTCFullYear();
+        state.calendarMonth = dt.getUTCMonth();
+        await loadActiveSchedule();
+      } else {
+        renderAll();
+      }
+      break;
+
+    case "prev-month":
+      if (state.auth.role === "student") return;
+      if (state.calendarMonth === 0) {
+        state.calendarYear -= 1;
+        state.calendarMonth = 11;
+      } else {
+        state.calendarMonth -= 1;
+      }
+      await loadActiveSchedule();
+      break;
+
+    case "next-month":
+      if (state.auth.role === "student") return;
+      if (state.calendarMonth === 11) {
+        state.calendarYear += 1;
+        state.calendarMonth = 0;
+      } else {
+        state.calendarMonth += 1;
+      }
+      await loadActiveSchedule();
+      break;
+
+    case "refresh-data":
+      await loadBootstrap(true);
+      await loadInitialRoleData();
+      showToast("Schedule synced with MTECH D1", "info");
+      break;
+
+    case "open-booking-drawer":
+      openBookingDrawer(target.dataset.timeSlot || "", false);
+      break;
+
+    case "open-extras-drawer":
+      openBookingDrawer("", true);
+      break;
+
+    case "scroll-to-extras":
+      document.getElementById("extrasQueueSection")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      break;
+
+    case "open-reschedule":
+      openRescheduleDrawer(target.dataset.bookingId);
+      break;
+
+    case "close-drawer":
+      state.drawer = null;
+      renderAll();
+      break;
+
+    case "close-modal":
+      state.modal = null;
+      state.pendingCoordinatorAction = null;
+      renderAll();
+      break;
+
+    case "prompt-cancel":
+      state.modal = { type: "confirm-cancel", bookingId: target.dataset.bookingId };
+      renderAll();
+      break;
+
+    case "confirm-cancel-booking":
+      try {
+        await api.deleteBooking(target.dataset.bookingId);
+        state.modal = null;
+        showToast("Lab appointment cancelled.");
+        await loadActiveSchedule();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+      break;
+
+    case "open-pin-auth":
+      state.pendingCoordinatorAction = null;
+      state.modal = {
+        type: state.settings.pinConfigured ? "pin-login" : "pin-setup",
+        error: "",
+        submitting: false,
+      };
+      renderAll();
+      setTimeout(() => document.getElementById("pinInput")?.focus(), 20);
+      break;
+
+    case "lock-instructor":
+      try {
+        await api.logoutPin();
+        window.history.replaceState({}, "", "/");
+        setAccessTokens({});
+        state.modal = null;
+        state.drawer = null;
+        state.coordinatorView = "schedules";
+        await loadBootstrap(false);
+        showToast("Signed out of Program Coordinator mode.", "info");
+        renderAll();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+      break;
+
+    case "open-edit-instructors":
+      requireCoordinator(() => {
+        state.modal = { type: "edit-instructors", error: "", submitting: false };
+        renderAll();
+      });
+      break;
+
+    case "reset-instructor-names":
+      requireCoordinator(async () => {
+        try {
+          await api.resetInstructors();
+          await loadBootstrap(true);
+          state.modal = null;
+          showToast("All instructor names reset to defaults.");
+          renderAll();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+      break;
+
+    case "open-lab-settings":
+      requireCoordinator(() => {
+        state.modal = { type: "lab-settings", error: "", success: "", submitting: false };
+        renderAll();
+      });
+      break;
+
+    case "open-block-modal": {
+      if (!state.auth.canManageSchedule) return;
+      const slot = target.dataset.timeSlot || "";
+      state.modal = {
+        type: "block-time",
+        date: state.selectedDate < state.today ? state.today : state.selectedDate,
+        fullDay: !slot,
+        preselectedSlot: slot,
+        error: "",
+        submitting: false,
+      };
+      renderAll();
+      break;
+    }
+
+    case "unblock-time":
+      if (!state.auth.canManageSchedule) return;
+      try {
+        await api.deleteBlock(target.dataset.blockId);
+        showToast("Lab time unblocked.");
+        await loadActiveSchedule();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+      break;
+
+    case "open-roster-modal":
+      state.modal = { type: "roster-preview" };
+      renderAll();
+      break;
+
+    case "export-roster-csv":
+      exportDailyRosterCsv();
+      break;
+
+    case "print-roster":
+      els.printSheet.innerHTML = renderPrintSheet(state);
+      window.print();
+      break;
+  }
+});
+
+els.drawerBackdrop.addEventListener("click", () => {
+  state.drawer = null;
+  renderAll();
+});
+
+els.modalBackdrop.addEventListener("click", () => {
+  state.modal = null;
+  state.pendingCoordinatorAction = null;
+  renderAll();
+});
+
+document.addEventListener("input", (e) => {
+  const action = e.target.dataset.action;
+  if (action === "search-bookings") {
+    state.searchQuery = e.target.value;
+    els.mainWorkspace.innerHTML = renderMainWorkspace(state);
+  } else if (action === "coord-search-input") {
+    state.coordinatorReport.q = e.target.value;
+    clearTimeout(coordSearchTimer);
+    coordSearchTimer = setTimeout(() => loadCoordinatorReport(), 280);
+  }
+});
+
+document.addEventListener("change", async (e) => {
+  const target = e.target;
+  const action = target.dataset.action;
+
+  if (action === "jump-date" && target.value && state.auth.role !== "student") {
+    state.selectedDate = target.value;
+    const dt = parseIsoDate(target.value);
+    state.calendarYear = dt.getUTCFullYear();
+    state.calendarMonth = dt.getUTCMonth();
+    await loadActiveSchedule();
+    return;
+  }
+
+  if (action === "change-status") {
+    try {
+      await api.updateBookingStatus(target.dataset.bookingId, target.value);
+      const b = state.bookings.find((x) => x.id === target.dataset.bookingId);
+      if (b) b.status = target.value;
+      const cb = state.coordinatorReport.bookings.find((x) => x.id === target.dataset.bookingId);
+      if (cb) {
+        cb.status = target.value;
+        // Refresh summary counts cleanly
+        const list = state.coordinatorReport.bookings;
+        state.coordinatorReport.summary.scheduledCount = list.filter((x) => x.status === "Scheduled").length;
+        state.coordinatorReport.summary.checkedInCount = list.filter((x) => x.status === "Checked In").length;
+        state.coordinatorReport.summary.completedCount = list.filter((x) => x.status === "Completed").length;
+        state.coordinatorReport.summary.noShowCount = list.filter((x) => x.status === "No-Show").length;
+      }
+      showToast(`Status updated to "${target.value}".`);
+      renderAll();
+    } catch (err) {
+      showToast(err.message, "error");
+      if (state.coordinatorView === "all-signups") await loadCoordinatorReport();
+      else await loadActiveSchedule();
+    }
+    return;
+  }
+
+  if (action === "coord-filter-change" && state.auth.isCoordinator) {
+    const field = target.dataset.filterField;
+    const val = target.value;
+    const r = state.coordinatorReport;
+    r[field] = val;
+    if (field === "campusId") {
+      r.instructorId = "";
+      r.classId = "";
+    } else if (field === "instructorId") {
+      r.classId = "";
+    } else if (field === "startDate" || field === "endDate") {
+      r.presetDays = -1;
+    }
+    await loadCoordinatorReport();
+    return;
+  }
+
+  if (action === "drawer-duration-change" && state.drawer) {
+    syncDrawerFromForm();
+    state.drawer.manualDurationChoice = true;
+    els.intakeDrawer.innerHTML = renderIntakeDrawer(state);
+    return;
+  }
+
+  if (action === "drawer-reason-change" && state.drawer) {
+    syncDrawerFromForm();
+    if (!state.drawer.manualDurationChoice && state.drawer.visitReason) {
+      const cls = getSelectedClass(state);
+      const suggested = getSuggestedDuration(state.drawer.visitReason);
+      if (state.drawer.isExtra || (cls && canFitDurationInClass(cls, state.drawer.timeSlot, suggested))) {
+        state.drawer.durationMinutes = suggested;
+      }
+    }
+    els.intakeDrawer.innerHTML = renderIntakeDrawer(state);
+    return;
+  }
+
+  if (action === "drawer-field-change" && state.drawer) {
+    syncDrawerFromForm();
+    els.intakeDrawer.innerHTML = renderIntakeDrawer(state);
+    return;
+  }
+
+  if (action === "toggle-block-scope" && state.modal?.type === "block-time") {
+    const dateInput = document.getElementById("blockDate");
+    if (dateInput?.value) state.modal.date = dateInput.value;
+    state.modal.fullDay = target.value === "full";
+    renderAll();
+  }
+});
+
+document.addEventListener("submit", async (e) => {
+  const form = e.target;
+  const action = form.dataset.action;
+  if (!action) return;
+  e.preventDefault();
+  const fd = new FormData(form);
+
+  if (action === "submit-class-code") {
+    const code = String(fd.get("classCode") || "").trim();
+    state.portalEntry = { classCode: code, error: "", submitting: true };
+    renderAll();
+    try {
+      const res = await api.lookupClassCode(code);
+      window.history.replaceState({}, "", `/?class=${encodeURIComponent(res.studentToken)}`);
+      setAccessTokens({ studentToken: res.studentToken });
+      state.portalEntry = { classCode: "", error: "", submitting: false };
+      await loadBootstrap(false);
+      await loadActiveSchedule();
+      showToast(`Opened ${res.instructorName} (${res.classLabel})`, "info");
+    } catch (err) {
+      state.portalEntry = { classCode: code, error: err.message, submitting: false };
+      renderAll();
+    }
+    return;
+  }
+
+  if (action === "submit-booking" && state.drawer) {
+    const cls = getSelectedClass(state);
+    if (!cls) return;
+    const isExtra = Boolean(state.drawer.isExtra);
+    const payload = {
+      classId: cls.id,
+      date: state.today,
+      isExtra,
+      timeSlot: isExtra ? "EXTRA" : String(fd.get("timeSlot") || "").trim(),
+      durationMinutes: Number(fd.get("durationMinutes")) === 20 ? 20 : 10,
+      studentName: String(fd.get("studentName") || "").trim(),
+      visitReason: String(fd.get("visitReason") || "").trim(),
+      customReason: String(fd.get("customReason") || "").trim(),
+      station: String(fd.get("station") || (isExtra ? "First Available" : "")).trim(),
+      notes: String(fd.get("notes") || "").trim(),
+    };
+    state.drawer = { ...state.drawer, ...payload, submitting: true, error: "" };
+    els.intakeDrawer.innerHTML = renderIntakeDrawer(state);
+    try {
+      if (state.drawer.editingId) {
+        await api.updateBooking(state.drawer.editingId, payload);
+        showToast(`Updated ${payload.studentName} (${payload.durationMinutes} min).`);
+      } else {
+        await api.createBooking(payload);
+        showToast(
+          isExtra
+            ? `Added ${payload.studentName} to Extras Sign-Up Queue (${payload.durationMinutes} min).`
+            : `Booked ${payload.studentName} in ${payload.station} (${payload.durationMinutes} min).`
+        );
+      }
+      state.selectedDate = state.today;
+      state.drawer = null;
+      await loadActiveSchedule();
+    } catch (err) {
+      if (state.drawer) {
+        state.drawer.submitting = false;
+        state.drawer.error = err.message;
+        els.intakeDrawer.innerHTML = renderIntakeDrawer(state);
+      } else {
+        showToast(err.message, "error");
+      }
+    }
+    return;
+  }
+
+  if (action === "submit-pin-setup" && state.modal) {
+    const pin = String(fd.get("pin") || "").trim();
+    const confirmPin = String(fd.get("confirmPin") || "").trim();
+    if (pin !== confirmPin) {
+      state.modal.error = "PIN entries do not match. Please try again.";
+      renderAll();
+      return;
+    }
+    state.modal.submitting = true;
+    state.modal.error = "";
+    renderAll();
+    try {
+      await api.setupPin(pin);
+      window.history.replaceState({}, "", "/");
+      setAccessTokens({});
+      const nextAction = state.pendingCoordinatorAction;
+      state.pendingCoordinatorAction = null;
+      state.modal = null;
+      await loadBootstrap(false);
+      showToast("Program Coordinator PIN configured and unlocked.");
+      if (nextAction) nextAction();
+      else await loadCampusAvailability();
+    } catch (err) {
+      state.modal.submitting = false;
+      state.modal.error = err.message;
+      renderAll();
+    }
+    return;
+  }
+
+  if (action === "submit-pin-login" && state.modal) {
+    const pin = String(fd.get("pin") || "").trim();
+    state.modal.submitting = true;
+    state.modal.error = "";
+    renderAll();
+    try {
+      await api.loginPin(pin);
+      window.history.replaceState({}, "", "/");
+      setAccessTokens({});
+      const nextAction = state.pendingCoordinatorAction;
+      state.pendingCoordinatorAction = null;
+      state.modal = null;
+      await loadBootstrap(false);
+      showToast("Program Coordinator mode unlocked.");
+      if (nextAction) nextAction();
+      else await loadCampusAvailability();
+    } catch (err) {
+      state.modal.submitting = false;
+      state.modal.error = err.message;
+      renderAll();
+      setTimeout(() => document.getElementById("pinInput")?.focus(), 20);
+    }
+    return;
+  }
+
+  if (action === "submit-edit-instructors" && state.modal) {
+    const updates = Array.from(form.querySelectorAll("input[data-instructor-id]")).map((inp) => ({
+      id: inp.dataset.instructorId,
+      name: inp.value.trim(),
+    }));
+    state.modal.submitting = true;
+    state.modal.error = "";
+    renderAll();
+    try {
+      await api.saveInstructors(updates);
+      await loadBootstrap(true);
+      state.modal = null;
+      showToast("Instructor names saved (all existing bookings preserved).");
+      renderAll();
+    } catch (err) {
+      state.modal.submitting = false;
+      state.modal.error = err.message;
+      renderAll();
+    }
+    return;
+  }
+
+  if (action === "submit-lab-settings" && state.modal) {
+    const stationsPerSlot = Number(fd.get("stationsPerSlot"));
+    state.modal.submitting = true;
+    state.modal.error = "";
+    state.modal.success = "";
+    renderAll();
+    try {
+      await api.updateSettings({ stationsPerSlot });
+      state.settings.stationsPerSlot = stationsPerSlot;
+      state.modal.submitting = false;
+      state.modal.success = `Updated to ${stationsPerSlot} concurrent station(s) per slot (10-min / 20-min booking).`;
+      showToast("Lab station settings updated.");
+      await loadInitialRoleData();
+    } catch (err) {
+      state.modal.submitting = false;
+      state.modal.error = err.message;
+      renderAll();
+    }
+    return;
+  }
+
+  if (action === "submit-change-pin" && state.modal) {
+    const currentPin = String(fd.get("currentPin") || "").trim();
+    const newPin = String(fd.get("newPin") || "").trim();
+    const confirmNewPin = String(fd.get("confirmNewPin") || "").trim();
+    if (newPin !== confirmNewPin) {
+      state.modal.error = "New PIN and confirmation do not match.";
+      state.modal.success = "";
+      renderAll();
+      return;
+    }
+    state.modal.submitting = true;
+    state.modal.error = "";
+    state.modal.success = "";
+    renderAll();
+    try {
+      await api.changePin(currentPin, newPin);
+      state.modal.submitting = false;
+      state.modal.success = "Program Coordinator PIN updated successfully.";
+      showToast("Program Coordinator PIN updated.");
+      renderAll();
+    } catch (err) {
+      state.modal.submitting = false;
+      state.modal.error = err.message;
+      renderAll();
+    }
+    return;
+  }
+
+  if (action === "submit-block-time" && state.modal) {
+    const cls = getSelectedClass(state);
+    if (!cls) return;
+    const date = String(fd.get("date") || "").trim();
+    const reason = String(fd.get("reason") || "").trim();
+    const notes = String(fd.get("notes") || "").trim();
+    const fullDay = fd.get("blockScope") === "full";
+    const timeSlots = fd.getAll("timeSlots").map(String);
+    state.modal.submitting = true;
+    state.modal.error = "";
+    renderAll();
+    try {
+      const res = await api.createBlocks({ classId: cls.id, date, fullDay, timeSlots, reason, notes });
+      state.modal.submitting = false;
+      state.selectedDate = date;
+      const dt = parseIsoDate(date);
+      state.calendarYear = dt.getUTCFullYear();
+      state.calendarMonth = dt.getUTCMonth();
+      const extraMsg =
+        res.affectedBookings > 0
+          ? ` (${res.affectedBookings} existing booking${res.affectedBookings === 1 ? "" : "s"} overlap this block)`
+          : "";
+      showToast(`Lab time blocked: ${reason}${extraMsg}`);
+      await loadActiveSchedule();
+    } catch (err) {
+      state.modal.submitting = false;
+      state.modal.error = err.message;
+      renderAll();
+    }
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (state.modal) {
+      state.modal = null;
+      state.pendingCoordinatorAction = null;
+      renderAll();
+    } else if (state.drawer) {
+      state.drawer = null;
+      renderAll();
+    }
+  }
+  if ((e.ctrlKey || e.metaKey) && e.code === "Space") {
+    const searchEl = document.getElementById("sidebarSearchInput");
+    if (searchEl) {
+      e.preventDefault();
+      searchEl.focus();
+    }
+  }
+});
+
+async function init() {
+  try {
+    syncAccessTokensFromUrl();
+    await loadBootstrap(false);
+    await loadInitialRoleData();
+  } catch (err) {
+    els.mainWorkspace.innerHTML = `
+      <div class="info-banner danger">
+        <div><strong>Connection Error:</strong> Could not load MTECH Clinical Lab Scheduler (${err.message}).</div>
+      </div>
+    `;
+  }
+}
+
+init();
