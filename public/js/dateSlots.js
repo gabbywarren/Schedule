@@ -121,14 +121,19 @@ export function formatSlotRange(startHHMM, durationMinutes = 10) {
   return `${formatTime12h(startHHMM)} – ${formatTime12h(endHHMM)}`;
 }
 
-export function getCoveredSlots(timeSlot, durationMinutes = 10) {
-  const dur = Number(durationMinutes) === 20 ? 20 : 10;
+export function getCoveredTicks(timeSlot, durationMinutes = 10) {
+  const n = Number(durationMinutes);
+  const dur = n === 15 || n === 20 ? n : 10;
   const start = parseTimeToMinutes(timeSlot);
-  const covered = [formatMinutesToHHMM(start)];
-  if (dur === 20) {
-    covered.push(formatMinutesToHHMM(start + 10));
+  const ticks = [];
+  for (let offset = 0; offset < dur; offset += 5) {
+    ticks.push(formatMinutesToHHMM(start + offset));
   }
-  return covered;
+  return ticks;
+}
+
+export function getCoveredSlots(timeSlot, durationMinutes = 10) {
+  return getCoveredTicks(timeSlot, durationMinutes);
 }
 
 export function canFitDurationInClass(cls, timeSlot, durationMinutes) {
@@ -147,10 +152,170 @@ export function generateClassSlots(cls) {
       timeSlot: hhmm,
       label: formatSlotRange(hhmm, 10),
       startLabel: formatTime12h(hhmm),
+      canFit15: t + 15 <= end,
       canFit20: t + 20 <= end,
     });
   }
   return slots;
+}
+
+export function generateStartTimes(cls, stepMinutes = 5) {
+  const start = parseTimeToMinutes(cls.startTime);
+  const end = parseTimeToMinutes(cls.endTime);
+  const slots = [];
+  for (let t = start; t < end; t += stepMinutes) {
+    const hhmm = formatMinutesToHHMM(t);
+    slots.push({
+      timeSlot: hhmm,
+      startLabel: formatTime12h(hhmm),
+      remainingMinutes: end - t,
+    });
+  }
+  return slots;
+}
+
+/**
+ * Builds chronological schedule rows supporting mixed 10, 15, and 20-minute procedures
+ * without leaving awkward half-occupied slots when 15-minute procedures are booked.
+ */
+export function buildScheduleRows(cls, regularBookings, dayBlocks, stationsPerSlot = 1) {
+  const start = parseTimeToMinutes(cls.startTime);
+  const end = parseTimeToMinutes(cls.endTime);
+  const fullDayBlock = dayBlocks.find((b) => b.isFullDay) || null;
+  const slotBlocks = dayBlocks.filter((b) => !b.isFullDay && b.timeSlot);
+
+  if (stationsPerSlot === 1 && !fullDayBlock) {
+    const sortedBookings = [...regularBookings].sort((a, b) =>
+      String(a.timeSlot).localeCompare(String(b.timeSlot))
+    );
+    const blockByStart = new Map(slotBlocks.map((b) => [parseTimeToMinutes(b.timeSlot), b]));
+    const bookingByStart = new Map();
+    for (const b of sortedBookings) {
+      const m = parseTimeToMinutes(b.timeSlot);
+      if (!bookingByStart.has(m)) bookingByStart.set(m, []);
+      bookingByStart.get(m).push(b);
+    }
+
+    const rows = [];
+    let t = start;
+    while (t < end) {
+      const hhmm = formatMinutesToHHMM(t);
+      const startingHere = bookingByStart.get(t) || [];
+      if (startingHere.length > 0) {
+        const dur = Math.max(
+          ...startingHere.map((b) => {
+            const n = Number(b.durationMinutes);
+            return n === 15 || n === 20 ? n : 10;
+          })
+        );
+        const rowEnd = Math.min(end, t + dur);
+        // Check if any block overlaps this booked range
+        const overlappingBlock = slotBlocks.find((blk) => {
+          const bs = parseTimeToMinutes(blk.timeSlot);
+          return bs < rowEnd && bs + 10 > t;
+        }) || null;
+        rows.push({
+          timeSlot: hhmm,
+          endTime: formatMinutesToHHMM(rowEnd),
+          durationMinutes: rowEnd - t,
+          label: formatSlotRange(hhmm, rowEnd - t),
+          startLabel: formatTime12h(hhmm),
+          maxAvailableDuration: 0,
+          slotBlock: overlappingBlock,
+          isDynamic: true,
+        });
+        t = rowEnd;
+        continue;
+      }
+
+      // Check if a 10-min block covers t
+      const activeBlock = slotBlocks.find((blk) => {
+        const bs = parseTimeToMinutes(blk.timeSlot);
+        return t >= bs && t < bs + 10;
+      });
+      if (activeBlock) {
+        const bs = parseTimeToMinutes(activeBlock.timeSlot);
+        const be = Math.min(end, bs + 10);
+        rows.push({
+          timeSlot: activeBlock.timeSlot,
+          endTime: formatMinutesToHHMM(be),
+          durationMinutes: be - t,
+          label: formatSlotRange(hhmm, be - t),
+          startLabel: formatTime12h(hhmm),
+          maxAvailableDuration: 0,
+          slotBlock: activeBlock,
+          isDynamic: true,
+        });
+        t = be;
+        continue;
+      }
+
+      // Find next event (booking or block) after t
+      let nextEvent = end;
+      for (const b of sortedBookings) {
+        const bs = parseTimeToMinutes(b.timeSlot);
+        if (bs > t && bs < nextEvent) nextEvent = bs;
+      }
+      for (const blk of slotBlocks) {
+        const bs = parseTimeToMinutes(blk.timeSlot);
+        if (bs > t && bs < nextEvent) nextEvent = bs;
+      }
+
+      const gap = nextEvent - t;
+      if (gap < 10) {
+        // 5-min turnover buffer before next booking/block/end
+        t = nextEvent;
+        continue;
+      }
+
+      const rowDur = 10;
+      rows.push({
+        timeSlot: hhmm,
+        endTime: formatMinutesToHHMM(t + rowDur),
+        durationMinutes: rowDur,
+        label: formatSlotRange(hhmm, rowDur),
+        startLabel: formatTime12h(hhmm),
+        maxAvailableDuration: Math.min(20, gap),
+        slotBlock: null,
+        isDynamic: true,
+      });
+      t += rowDur;
+    }
+    return rows;
+  }
+
+  // Multi-station mode (2 or 3 stations/slot) or full-day blocked:
+  // Show canonical 10-min slots plus any :x5 start times used by existing bookings.
+  const baseSlots = generateClassSlots(cls).map((s) => ({
+    timeSlot: s.timeSlot,
+    endTime: formatMinutesToHHMM(parseTimeToMinutes(s.timeSlot) + 10),
+    durationMinutes: 10,
+    label: s.label,
+    startLabel: s.startLabel,
+    maxAvailableDuration: s.canFit20 ? 20 : s.canFit15 ? 15 : 10,
+    slotBlock: fullDayBlock || slotBlocks.find((b) => b.timeSlot === s.timeSlot) || null,
+    isDynamic: false,
+  }));
+  const seen = new Set(baseSlots.map((s) => s.timeSlot));
+  for (const b of regularBookings) {
+    if (!seen.has(b.timeSlot)) {
+      seen.add(b.timeSlot);
+      const n = Number(b.durationMinutes);
+      const dur = n === 15 || n === 20 ? n : 10;
+      baseSlots.push({
+        timeSlot: b.timeSlot,
+        endTime: formatMinutesToHHMM(parseTimeToMinutes(b.timeSlot) + dur),
+        durationMinutes: dur,
+        label: formatSlotRange(b.timeSlot, dur),
+        startLabel: formatTime12h(b.timeSlot),
+        maxAvailableDuration: Math.min(20, end - parseTimeToMinutes(b.timeSlot)),
+        slotBlock: fullDayBlock || null,
+        isDynamic: false,
+        isOffGrid: true,
+      });
+    }
+  }
+  return baseSlots.sort((a, b) => a.timeSlot.localeCompare(b.timeSlot));
 }
 
 export function formatLocalClock(date = new Date()) {

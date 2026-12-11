@@ -205,7 +205,47 @@ const BLOCK_REASONS = Object.freeze([
 ]);
 
 const BASE_SLOT_MINUTES = 10;
-const ALLOWED_DURATIONS = Object.freeze([10, 20]);
+const TICK_MINUTES = 5;
+const ALLOWED_DURATIONS = Object.freeze([10, 15, 20]);
+const MEETING_DURATIONS = Object.freeze([10, 20]);
+
+const DEFAULT_PROCEDURE_DURATIONS = Object.freeze({
+  "Vital Signs": 10,
+  "IM / SubQ Injections": 10,
+  "Urinalysis / Strep Test": 10,
+  "Venipuncture / Blood Draw": 20,
+  "Butterfly Method": 20,
+  "Straight Needle Method": 20,
+  "Needle to Syringe": 20,
+  "IV": 20,
+  "EKG": 20,
+  "ECG": 20,
+  "Holter Monitor": 20,
+  "Spirometry / PFT": 20,
+  "Incentive Spirometry": 20,
+  "Nebulizer": 20,
+  "Administer Oxygen/Change Tank": 20,
+  "Autoclave & Sterilization": 20,
+  "Autoclave Instruments": 20,
+  "Wrap Instruments": 20,
+  "Prepare Sterile Field": 20,
+  "Assist with Surgery/Suturing": 20,
+  "Prepare Skin for Surgery": 20,
+  "Remove Sutures/Staples": 20,
+  "Wound Care": 20,
+  "Wound Culture": 20,
+  "Fracture Care": 20,
+  "Irrigate the Ear": 20,
+  "Irrigate the Eye": 20,
+  "GYN Exam/Pap Test": 20,
+  "Male Catheterization": 20,
+  "Female Catheterization": 20,
+  "Diabetic Foot Exam": 20,
+  "Health History": 20,
+  "Newborn Screening": 20,
+  "Skills Check-Off": 20,
+  "Other": 10,
+});
 
 const SESSION_COOKIE_NAME = "mtech_inst_session";
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
@@ -265,22 +305,33 @@ function generateClassSlots(cls) {
   return slots;
 }
 
-function getCoveredSlots(timeSlot, durationMinutes) {
-  if (!TIME_RE.test(timeSlot)) return [];
-  const dur = Number(durationMinutes) === 20 ? 20 : 10;
-  const start = parseTimeToMinutes(timeSlot);
-  const covered = [formatMinutesToHHMM(start)];
-  if (dur === 20) covered.push(formatMinutesToHHMM(start + BASE_SLOT_MINUTES));
-  return covered;
+function normalizeDuration(val) {
+  const n = Number(val);
+  return ALLOWED_DURATIONS.includes(n) ? n : 10;
 }
 
-function isValidSlotForClass(cls, timeSlot, durationMinutes = 10) {
+function getDefaultProcedureDuration(visitReason) {
+  return DEFAULT_PROCEDURE_DURATIONS[visitReason] || 10;
+}
+
+function getCoveredTicks(timeSlot, durationMinutes) {
+  if (!TIME_RE.test(timeSlot)) return [];
+  const dur = normalizeDuration(durationMinutes);
+  const start = parseTimeToMinutes(timeSlot);
+  const ticks = [];
+  for (let offset = 0; offset < dur; offset += TICK_MINUTES) {
+    ticks.push(formatMinutesToHHMM(start + offset));
+  }
+  return ticks;
+}
+
+function isValidSlotForClass(cls, timeSlot, durationMinutes = 10, stepMinutes = TICK_MINUTES) {
   if (!TIME_RE.test(timeSlot)) return false;
   const start = parseTimeToMinutes(cls.startTime);
   const end = parseTimeToMinutes(cls.endTime);
   const val = parseTimeToMinutes(timeSlot);
   if (val < start || val + durationMinutes > end) return false;
-  return (val - start) % BASE_SLOT_MINUTES === 0;
+  return (val - start) % stepMinutes === 0;
 }
 
 /* ---------------- Crypto & Auth Utilities ---------------- */
@@ -591,6 +642,42 @@ async function loadSettingsMap(env) {
   return map;
 }
 
+async function loadInstructorProcedureDurations(env, instructorId) {
+  const { results } = await env.DB.prepare(
+    "SELECT visit_reason, duration_minutes FROM instructor_procedure_durations WHERE instructor_id = ?"
+  )
+    .bind(instructorId)
+    .all();
+
+  const customOverrides = {};
+  for (const row of results || []) {
+    if (VISIT_REASONS.includes(row.visit_reason)) {
+      customOverrides[row.visit_reason] = normalizeDuration(row.duration_minutes);
+    }
+  }
+
+  const durations = {};
+  let customCount = 0;
+  for (const reason of VISIT_REASONS) {
+    const defDur = getDefaultProcedureDuration(reason);
+    const actual = customOverrides[reason] ?? defDur;
+    durations[reason] = actual;
+    if (actual !== defDur) customCount += 1;
+  }
+
+  return { durations, customOverrides, customCount };
+}
+
+async function getInstructorProcedureDuration(env, instructorId, visitReason) {
+  const row = await env.DB.prepare(
+    "SELECT duration_minutes FROM instructor_procedure_durations WHERE instructor_id = ? AND visit_reason = ?"
+  )
+    .bind(instructorId, visitReason)
+    .first();
+  if (row) return normalizeDuration(row.duration_minutes);
+  return getDefaultProcedureDuration(visitReason);
+}
+
 function getPublicSettings(settingsMap) {
   const rawStations = Number(settingsMap.stations_per_slot);
   const stationsPerSlot = [1, 2, 3].includes(rawStations) ? rawStations : 1;
@@ -661,6 +748,15 @@ async function validateBookingRules(
   const { stationsPerSlot } = getPublicSettings(settingsMap);
   const normTarget = normalizeStudentName(studentName);
 
+  // Build map of 5-min ticks covered by any 10-min slot block
+  const blockByTick = new Map();
+  for (const b of blocks) {
+    if (!b.time_slot) continue;
+    for (const tick of getCoveredTicks(b.time_slot, BASE_SLOT_MINUTES)) {
+      blockByTick.set(tick, b);
+    }
+  }
+
   // Separate rules for Meet with Instructor (1-on-1) — kept completely separate from lab procedures
   if (isMeeting) {
     const meetingBookings = allExisting.filter((b) => Boolean(b.is_meeting));
@@ -675,24 +771,24 @@ async function validateBookingRules(
       };
     }
 
-    const covered = getCoveredSlots(timeSlot, durationMinutes);
-    for (const slot of covered) {
-      const slotBlock = blocks.find((b) => b.time_slot === slot);
+    const coveredTicks = getCoveredTicks(timeSlot, durationMinutes);
+    for (const tick of coveredTicks) {
+      const slotBlock = blockByTick.get(tick);
       if (slotBlock) {
         return {
           ok: false,
           status: 409,
-          error: `The ${formatTime12h(slot)} time slot is blocked (${slotBlock.reason}).`,
+          error: `The ${formatTime12h(slotBlock.time_slot)} time slot is blocked (${slotBlock.reason}).`,
         };
       }
       const overlappingMeeting = meetingBookings.find((b) =>
-        getCoveredSlots(b.time_slot, b.duration_minutes || 10).includes(slot)
+        getCoveredTicks(b.time_slot, b.duration_minutes || 10).includes(tick)
       );
       if (overlappingMeeting) {
         return {
           ok: false,
           status: 409,
-          error: `The instructor already has a 1-on-1 meeting scheduled during ${formatTime12h(slot)}. Please select another open meeting time.`,
+          error: `The instructor already has a 1-on-1 meeting scheduled during ${formatTime12h(tick)}. Please select another open meeting time.`,
         };
       }
     }
@@ -729,16 +825,21 @@ async function validateBookingRules(
   if (isExtra) {
     const hasCompletedFirst = studentBookings.some((b) => b.status === "Completed");
     if (!hasCompletedFirst) {
-      // Check if any unblocked regular 10-min slot still has open capacity today
-      const classSlots = generateClassSlots(cls);
-      const blockedSlotSet = new Set(blocks.filter((b) => b.time_slot !== "").map((b) => b.time_slot));
+      // Check if any unblocked regular window of durationMinutes still has open capacity today
+      const startMin = parseTimeToMinutes(cls.startTime);
+      const endMin = parseTimeToMinutes(cls.endTime);
+      const checkDur = normalizeDuration(durationMinutes);
       let hasOpenRegularSlot = false;
-      for (const s of classSlots) {
-        if (blockedSlotSet.has(s)) continue;
-        const occCount = regularBookings.filter((b) =>
-          getCoveredSlots(b.time_slot, b.duration_minutes || 10).includes(s)
-        ).length;
-        if (occCount < stationsPerSlot) {
+      for (let t = startMin; t + checkDur <= endMin; t += TICK_MINUTES) {
+        const candidateTicks = getCoveredTicks(formatMinutesToHHMM(t), checkDur);
+        const fits = candidateTicks.every((tick) => {
+          if (blockByTick.has(tick)) return false;
+          const occCount = regularBookings.filter((b) =>
+            getCoveredTicks(b.time_slot, b.duration_minutes || 10).includes(tick)
+          ).length;
+          return occCount < stationsPerSlot;
+        });
+        if (fits) {
           hasOpenRegularSlot = true;
           break;
         }
@@ -754,35 +855,35 @@ async function validateBookingRules(
     return { ok: true };
   }
 
-  // 3. Regular time slot block + overlap + capacity checks
-  const covered = getCoveredSlots(timeSlot, durationMinutes);
-  for (const slot of covered) {
-    const slotBlock = blocks.find((b) => b.time_slot === slot);
+  // 3. Regular time slot block + exact 5-minute tick overlap + capacity checks
+  const coveredTicks = getCoveredTicks(timeSlot, durationMinutes);
+  for (const tick of coveredTicks) {
+    const slotBlock = blockByTick.get(tick);
     if (slotBlock) {
       return {
         ok: false,
         status: 409,
-        error: `The ${formatTime12h(slot)} time slot is blocked (${slotBlock.reason}).`,
+        error: `The ${formatTime12h(slotBlock.time_slot)} time slot is blocked (${slotBlock.reason}).`,
       };
     }
   }
 
-  for (const slot of covered) {
+  for (const tick of coveredTicks) {
     const overlapping = regularBookings.filter((b) =>
-      getCoveredSlots(b.time_slot, b.duration_minutes || 10).includes(slot)
+      getCoveredTicks(b.time_slot, b.duration_minutes || 10).includes(tick)
     );
     if (overlapping.some((b) => b.station === station)) {
       return {
         ok: false,
         status: 409,
-        error: `${station} is already booked during ${formatTime12h(slot)}. Choose another station or time.`,
+        error: `${station} is already booked during ${formatTime12h(tick)}. Choose another station or time.`,
       };
     }
     if (overlapping.length >= stationsPerSlot) {
       return {
         ok: false,
         status: 409,
-        error: `The ${formatTime12h(slot)} slot is already taken (${stationsPerSlot} of ${stationsPerSlot} booked).`,
+        error: `The ${formatTime12h(tick)} time block is already taken (${stationsPerSlot} of ${stationsPerSlot} booked).`,
       };
     }
   }
@@ -1061,7 +1162,7 @@ async function handleAvailability(url, request, env) {
       entry.extraCount += 1;
     } else {
       entry.bookedCount += 1;
-      entry.bookedUnitCount += Number(row.duration_minutes) === 20 ? 2 : 1;
+      entry.bookedUnitCount += normalizeDuration(row.duration_minutes) / BASE_SLOT_MINUTES;
     }
     if (row.status === "Checked In") entry.checkedInCount += 1;
     if (row.status === "Completed") entry.completedCount += 1;
@@ -1081,7 +1182,7 @@ async function handleAvailability(url, request, env) {
   for (const entry of Object.values(byClass)) {
     entry.openCount = entry.isFullDayBlocked
       ? 0
-      : Math.max(0, entry.totalCapacity - entry.blockedSlotCount * settings.stationsPerSlot - entry.bookedUnitCount);
+      : Math.max(0, Math.floor(entry.totalCapacity - entry.blockedSlotCount * settings.stationsPerSlot - entry.bookedUnitCount));
   }
 
   return jsonResponse({ campusId, date, byClass });
@@ -1108,7 +1209,7 @@ async function handleGetSchedule(url, request, env) {
     endDate = today;
   }
 
-  const [bookingsRes, blocksRes, settingsMap] = await Promise.all([
+  const [bookingsRes, blocksRes, settingsMap, procDurInfo] = await Promise.all([
     env.DB.prepare(
       `SELECT id, campus_id, instructor_id, class_id, date, time_slot, duration_minutes, is_extra, is_meeting,
               student_name, visit_reason, custom_reason, station, status, no_show_reason, notes, created_at, updated_at
@@ -1127,6 +1228,7 @@ async function handleGetSchedule(url, request, env) {
       .bind(classId, startDate, endDate)
       .all(),
     loadSettingsMap(env),
+    loadInstructorProcedureDurations(env, cls.instructorId),
   ]);
 
   const bookings = (bookingsRes.results || []).map((b) => ({
@@ -1136,7 +1238,7 @@ async function handleGetSchedule(url, request, env) {
     classId: b.class_id,
     date: b.date,
     timeSlot: b.time_slot,
-    durationMinutes: Number(b.duration_minutes) === 20 ? 20 : 10,
+    durationMinutes: normalizeDuration(b.duration_minutes),
     isExtra: Boolean(b.is_extra),
     isMeeting: Boolean(b.is_meeting),
     studentName: b.student_name,
@@ -1168,6 +1270,8 @@ async function handleGetSchedule(url, request, env) {
     startDate,
     endDate,
     settings: getPublicSettings(settingsMap),
+    procedureDurations: procDurInfo.durations,
+    customProcedureDurationCount: procDurInfo.customCount,
     bookings,
     blockedTimes,
   });
@@ -1207,20 +1311,6 @@ async function handleCreateBooking(request, env) {
 
   const isMeeting = Boolean(rawIsMeeting);
   const isExtra = isMeeting ? false : Boolean(rawIsExtra);
-  const durationMinutes = Number(rawDuration);
-  if (!ALLOWED_DURATIONS.includes(durationMinutes)) {
-    return errorResponse("Appointment duration must be 10 minutes or 20 minutes.");
-  }
-
-  const timeSlot = isExtra ? "EXTRA" : String(rawTimeSlot || "").trim();
-  if (!isExtra && !isValidSlotForClass(cls, timeSlot, durationMinutes)) {
-    if (durationMinutes === 20 && isValidSlotForClass(cls, timeSlot, 10)) {
-      return errorResponse(
-        `A 20-minute ${isMeeting ? "meeting" : "appointment"} starting at ${formatTime12h(timeSlot)} extends past class end (${formatTime12h(cls.endTime)}). Select a 10-minute slot or an earlier start time.`
-      );
-    }
-    return errorResponse("Selected time slot is outside this class session.");
-  }
 
   const trimmedName = String(studentName || "").trim().replace(/\s+/g, " ");
   if (!trimmedName || trimmedName.length > 120) {
@@ -1231,6 +1321,28 @@ async function handleCreateBooking(request, env) {
     return errorResponse(
       isMeeting ? "Please select a valid Meeting Topic." : "Please select a valid Lab Skill / Visit Reason."
     );
+  }
+
+  // Strictly lock lab procedure duration to the instructor's configured setting (10, 15, or 20 min)
+  let durationMinutes;
+  if (isMeeting) {
+    durationMinutes = Number(rawDuration);
+    if (!MEETING_DURATIONS.includes(durationMinutes)) {
+      return errorResponse("Instructor meeting duration must be 10 minutes or 20 minutes.");
+    }
+  } else {
+    durationMinutes = await getInstructorProcedureDuration(env, cls.instructorId, visitReason);
+  }
+
+  const timeSlot = isExtra ? "EXTRA" : String(rawTimeSlot || "").trim();
+  const slotStep = isMeeting ? BASE_SLOT_MINUTES : TICK_MINUTES;
+  if (!isExtra && !isValidSlotForClass(cls, timeSlot, durationMinutes, slotStep)) {
+    if (isValidSlotForClass(cls, timeSlot, 10, slotStep)) {
+      return errorResponse(
+        `A ${durationMinutes}-minute ${isMeeting ? "meeting" : `appointment (${visitReason})`} starting at ${formatTime12h(timeSlot)} extends past class end (${formatTime12h(cls.endTime)}). Please select an earlier start time.`
+      );
+    }
+    return errorResponse("Selected time slot is outside this class session.");
   }
 
   const station = isMeeting
@@ -1359,7 +1471,6 @@ async function handleUpdateBooking(bookingId, request, env) {
   const isExtra = isMeeting ? false : body.isExtra !== undefined ? Boolean(body.isExtra) : Boolean(existing.is_extra);
   const date = body.date || existing.date;
   const timeSlot = isExtra ? "EXTRA" : (body.timeSlot || existing.time_slot);
-  const durationMinutes = Number(body.durationMinutes ?? existing.duration_minutes ?? 10);
   const studentName = String(body.studentName ?? existing.student_name).trim().replace(/\s+/g, " ");
   const visitReason = body.visitReason || existing.visit_reason;
   const customReason =
@@ -1373,21 +1484,30 @@ async function handleUpdateBooking(bookingId, request, env) {
       `Same-day booking only: appointments can only be updated within today (${today}).`
     );
   }
-  if (!ALLOWED_DURATIONS.includes(durationMinutes)) {
-    return errorResponse("Appointment duration must be 10 minutes or 20 minutes.");
-  }
-  if (!isExtra && !isValidSlotForClass(cls, timeSlot, durationMinutes)) {
-    if (durationMinutes === 20 && isValidSlotForClass(cls, timeSlot, 10)) {
-      return errorResponse(
-        `A 20-minute ${isMeeting ? "meeting" : "appointment"} starting at ${formatTime12h(timeSlot)} extends past class end (${formatTime12h(cls.endTime)}).`
-      );
-    }
-    return errorResponse("Selected time slot is outside this class session.");
-  }
   if (!studentName || studentName.length > 120) return errorResponse("Student full name is required.");
   const allowedReasons = isMeeting ? MEETING_TOPICS : VISIT_REASONS;
   if (!allowedReasons.includes(visitReason)) {
     return errorResponse(isMeeting ? "Invalid Meeting Topic." : "Invalid Lab Skill / Visit Reason.");
+  }
+
+  let durationMinutes;
+  if (isMeeting) {
+    durationMinutes = Number(body.durationMinutes ?? existing.duration_minutes ?? 10);
+    if (!MEETING_DURATIONS.includes(durationMinutes)) {
+      return errorResponse("Instructor meeting duration must be 10 minutes or 20 minutes.");
+    }
+  } else {
+    durationMinutes = await getInstructorProcedureDuration(env, cls.instructorId, visitReason);
+  }
+
+  const slotStep = isMeeting ? BASE_SLOT_MINUTES : TICK_MINUTES;
+  if (!isExtra && !isValidSlotForClass(cls, timeSlot, durationMinutes, slotStep)) {
+    if (isValidSlotForClass(cls, timeSlot, 10, slotStep)) {
+      return errorResponse(
+        `A ${durationMinutes}-minute ${isMeeting ? "meeting" : `appointment (${visitReason})`} starting at ${formatTime12h(timeSlot)} extends past class end (${formatTime12h(cls.endTime)}).`
+      );
+    }
+    return errorResponse("Selected time slot is outside this class session.");
   }
   const allowedStationList = isMeeting ? [MEETING_STATION] : isExtra ? EXTRA_STATIONS : STATIONS;
   if (!allowedStationList.includes(station)) return errorResponse("Invalid Station / Exam Room.");
@@ -1665,7 +1785,7 @@ async function handleCoordinatorBookings(url, request, env) {
       classLabel: cls?.label || b.class_id,
       date: b.date,
       timeSlot: b.time_slot,
-      durationMinutes: Number(b.duration_minutes) === 20 ? 20 : 10,
+      durationMinutes: normalizeDuration(b.duration_minutes),
       isExtra: Boolean(b.is_extra),
       isMeeting: Boolean(b.is_meeting),
       studentName: b.student_name,
@@ -1925,11 +2045,15 @@ async function handleCreateBlocks(request, env) {
     .bind(classId, date)
     .all();
   const dayBookings = dayBookingsRes.results || [];
-  const blockedSet = new Set(slotsToBlock);
+  const blockedTicks = new Set();
+  for (const s of slotsToBlock) {
+    if (!s) continue;
+    for (const tick of getCoveredTicks(s, BASE_SLOT_MINUTES)) blockedTicks.add(tick);
+  }
   const affectedCount = fullDay
     ? dayBookings.length
     : dayBookings.filter((b) =>
-        getCoveredSlots(b.time_slot, b.duration_minutes || 10).some((s) => blockedSet.has(s))
+        getCoveredTicks(b.time_slot, b.duration_minutes || 10).some((t) => blockedTicks.has(t))
       ).length;
 
   return jsonResponse({ ok: true, blocked: created, affectedBookings: affectedCount }, 201);
@@ -1947,6 +2071,115 @@ async function handleDeleteBlock(blockId, request, env) {
   }
   await env.DB.prepare("DELETE FROM blocked_times WHERE id = ?").bind(blockId).run();
   return jsonResponse({ deleted: true, id: blockId });
+}
+
+async function handleGetInstructorProcedureDurations(instructorId, request, env) {
+  const access = await resolveAccessContext(request, env);
+  if (!INSTRUCTOR_CLASSES[instructorId]) {
+    return errorResponse("Instructor not found.", 404);
+  }
+  const allowed =
+    access.isCoordinator ||
+    (access.role === "instructor" && access.instructorId === instructorId) ||
+    (access.role === "student" && access.instructorId === instructorId);
+  if (!allowed) {
+    return errorResponse("Access denied: you can only view procedure times for your assigned schedule.", 403);
+  }
+  const info = await loadInstructorProcedureDurations(env, instructorId);
+  return jsonResponse({
+    instructorId,
+    durations: info.durations,
+    customCount: info.customCount,
+    allowedDurations: ALLOWED_DURATIONS,
+  });
+}
+
+async function handleUpdateInstructorProcedureDurations(instructorId, request, env) {
+  const access = await resolveAccessContext(request, env);
+  if (!INSTRUCTOR_CLASSES[instructorId]) {
+    return errorResponse("Instructor not found.", 404);
+  }
+  const canEdit =
+    access.isCoordinator || (access.role === "instructor" && access.instructorId === instructorId);
+  if (!canEdit) {
+    return errorResponse(
+      "Access denied: only this instructor or the Program Coordinator can customize procedure times.",
+      access.role === "guest" ? 401 : 403
+    );
+  }
+
+  const body = await readJsonBody(request);
+  if (!body) return errorResponse("Invalid JSON body.");
+
+  if (body.resetDefaults === true) {
+    await env.DB.prepare("DELETE FROM instructor_procedure_durations WHERE instructor_id = ?")
+      .bind(instructorId)
+      .run();
+    const info = await loadInstructorProcedureDurations(env, instructorId);
+    return jsonResponse({ ok: true, instructorId, durations: info.durations, customCount: info.customCount });
+  }
+
+  const nowIso = new Date().toISOString();
+
+  if (body.setAll !== undefined) {
+    const dur = Number(body.setAll);
+    if (!ALLOWED_DURATIONS.includes(dur)) {
+      return errorResponse("Procedure duration must be 10, 15, or 20 minutes.");
+    }
+    const stmts = [
+      env.DB.prepare("DELETE FROM instructor_procedure_durations WHERE instructor_id = ?").bind(instructorId),
+    ];
+    for (const reason of VISIT_REASONS) {
+      if (dur !== getDefaultProcedureDuration(reason)) {
+        stmts.push(
+          env.DB.prepare(
+            `INSERT INTO instructor_procedure_durations (instructor_id, visit_reason, duration_minutes, updated_at)
+             VALUES (?, ?, ?, ?)`
+          ).bind(instructorId, reason, dur, nowIso)
+        );
+      }
+    }
+    await env.DB.batch(stmts);
+    const info = await loadInstructorProcedureDurations(env, instructorId);
+    return jsonResponse({ ok: true, instructorId, durations: info.durations, customCount: info.customCount });
+  }
+
+  if (!body.durations || typeof body.durations !== "object") {
+    return errorResponse("Provide a durations map, setAll value, or resetDefaults flag.");
+  }
+
+  const stmts = [];
+  for (const [reason, rawDur] of Object.entries(body.durations)) {
+    if (!VISIT_REASONS.includes(reason)) {
+      return errorResponse(`Unknown procedure: ${reason}`);
+    }
+    const dur = Number(rawDur);
+    if (!ALLOWED_DURATIONS.includes(dur)) {
+      return errorResponse(`Duration for "${reason}" must be 10, 15, or 20 minutes.`);
+    }
+    if (dur === getDefaultProcedureDuration(reason)) {
+      stmts.push(
+        env.DB.prepare(
+          "DELETE FROM instructor_procedure_durations WHERE instructor_id = ? AND visit_reason = ?"
+        ).bind(instructorId, reason)
+      );
+    } else {
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO instructor_procedure_durations (instructor_id, visit_reason, duration_minutes, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(instructor_id, visit_reason)
+           DO UPDATE SET duration_minutes = excluded.duration_minutes, updated_at = excluded.updated_at`
+        ).bind(instructorId, reason, dur, nowIso)
+      );
+    }
+  }
+
+  if (stmts.length > 0) {
+    await env.DB.batch(stmts);
+  }
+  const info = await loadInstructorProcedureDurations(env, instructorId);
+  return jsonResponse({ ok: true, instructorId, durations: info.durations, customCount: info.customCount });
 }
 
 /* ---------------- Main Worker Export ---------------- */
@@ -2004,6 +2237,12 @@ export default {
 
       if (method === "PUT" && pathname === "/api/instructors") return await handleBulkUpdateInstructors(request, env);
       if (method === "POST" && pathname === "/api/instructors/reset") return await handleResetInstructors(request, env);
+      const instProcDurMatch = pathname.match(/^\/api\/instructors\/([^/]+)\/procedure-durations$/);
+      if (instProcDurMatch) {
+        const instId = decodeURIComponent(instProcDurMatch[1]);
+        if (method === "GET") return await handleGetInstructorProcedureDurations(instId, request, env);
+        if (method === "PUT") return await handleUpdateInstructorProcedureDurations(instId, request, env);
+      }
       const instructorMatch = pathname.match(/^\/api\/instructors\/([^/]+)$/);
       if (method === "PUT" && instructorMatch) {
         return await handleUpdateInstructor(decodeURIComponent(instructorMatch[1]), request, env);

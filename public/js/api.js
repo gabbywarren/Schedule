@@ -147,6 +147,17 @@ export const api = {
     return request("/api/instructors/reset", { method: "POST" });
   },
 
+  getInstructorProcedureDurations(instructorId) {
+    return request(`/api/instructors/${encodeURIComponent(instructorId)}/procedure-durations`);
+  },
+
+  updateInstructorProcedureDurations(instructorId, payload) {
+    return request(`/api/instructors/${encodeURIComponent(instructorId)}/procedure-durations`, {
+      method: "PUT",
+      body: payload,
+    });
+  },
+
   updateSettings(settings) {
     return request("/api/settings", { method: "PUT", body: settings });
   },

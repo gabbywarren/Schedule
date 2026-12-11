@@ -11,15 +11,19 @@ import {
   EXTRA_STATIONS,
   BLOCK_REASONS,
   NO_SHOW_QUICK_REASONS,
+  ALLOWED_DURATIONS,
+  normalizeDuration,
   getSuggestedDuration,
+  getProcedureDuration,
 } from "./config.js";
 import {
   escapeHtml,
   formatLongDate,
   generateClassSlots,
+  generateStartTimes,
   formatSlotRange,
   formatTime12h,
-  getCoveredSlots,
+  getCoveredTicks,
   canFitDurationInClass,
 } from "./dateSlots.js";
 import { getSelectedCampus, getSelectedInstructor, getSelectedClass } from "./renderers.js";
@@ -45,7 +49,13 @@ export function filterProcedures(query) {
   });
 }
 
-export function renderProcedureDropdownItems(query, selectedReason, filtering = false, activeIndex = -1) {
+export function renderProcedureDropdownItems(
+  query,
+  selectedReason,
+  filtering = false,
+  activeIndex = -1,
+  procedureDurations = null
+) {
   const trimmed = String(query || "").trim();
   const effectiveQuery = filtering ? trimmed : "";
   const matches = filterProcedures(effectiveQuery);
@@ -55,7 +65,7 @@ export function renderProcedureDropdownItems(query, selectedReason, filtering = 
 
   const optionHtml = matches
     .map((proc, idx) => {
-      const typ = getSuggestedDuration(proc);
+      const assignedDur = getProcedureDuration(proc, procedureDurations);
       const isSelected = proc === selectedReason;
       const isActive = idx === activeIndex;
       return `
@@ -70,7 +80,7 @@ export function renderProcedureDropdownItems(query, selectedReason, filtering = 
         >
           <span class="procedure-option-name">${escapeHtml(proc)}</span>
           <span class="procedure-option-meta">
-            <span class="procedure-dur-chip">${typ}m</span>
+            <span class="procedure-dur-chip dur-${assignedDur}">${assignedDur}m</span>
             ${isSelected ? `<span class="procedure-check">✓</span>` : ""}
           </span>
         </button>
@@ -126,8 +136,12 @@ export function renderIntakeDrawer(state) {
 
   const isMeeting = Boolean(d.isMeeting);
   const isExtra = isMeeting ? false : Boolean(d.isExtra);
-  const slots = generateClassSlots(cls);
-  const selectedSlot = isExtra ? "EXTRA" : (d.timeSlot || slots[0]?.timeSlot || cls.startTime);
+  const procDurations = state.procedureDurations || {};
+  const meetingSlots = generateClassSlots(cls);
+  const labStartTimes = generateStartTimes(cls, 5);
+  const selectedSlot = isExtra
+    ? "EXTRA"
+    : d.timeSlot || (isMeeting ? meetingSlots[0]?.timeSlot : labStartTimes[0]?.timeSlot) || cls.startTime;
   const selectedDate = state.today; // Strictly same-day booking!
 
   const dayBookings = state.bookings.filter(
@@ -144,67 +158,95 @@ export function renderIntakeDrawer(state) {
     (bt) => bt.classId === cls.id && bt.date === selectedDate
   );
 
-  function getSlotOccupancy(slotHHMM) {
-    const isBlocked = dayBlocks.some((bt) => bt.isFullDay || bt.timeSlot === slotHHMM);
-    const overlapping = dayBookings.filter((b) =>
-      getCoveredSlots(b.timeSlot, b.durationMinutes || 10).includes(slotHHMM)
-    );
-    const takenStations = new Set(overlapping.map((b) => b.station));
-    const slotCap = isMeeting ? 1 : state.settings.stationsPerSlot;
-    return {
-      isBlocked,
-      count: overlapping.length,
-      takenStations,
-      isFull: overlapping.length >= slotCap,
-    };
+  const fullDayBlocked = dayBlocks.some((bt) => bt.isFullDay);
+  const blockedTickSet = new Set();
+  for (const bt of dayBlocks) {
+    if (!bt.isFullDay && bt.timeSlot) {
+      for (const tk of getCoveredTicks(bt.timeSlot, 10)) blockedTickSet.add(tk);
+    }
   }
+
+  function evaluateWindow(startHHMM, durMins) {
+    const slotCap = isMeeting ? 1 : state.settings.stationsPerSlot;
+    const fitsInClass = canFitDurationInClass(cls, startHHMM, durMins);
+    if (!fitsInClass) {
+      return { ok: false, reason: `Past class end (${formatTime12h(cls.endTime)})`, takenStations: new Set(), minOpen: 0 };
+    }
+    const ticks = getCoveredTicks(startHHMM, durMins);
+    let isBlocked = fullDayBlocked;
+    let maxOcc = 0;
+    const takenStations = new Set();
+    for (const tk of ticks) {
+      if (blockedTickSet.has(tk)) isBlocked = true;
+      const overlapping = dayBookings.filter((b) =>
+        getCoveredTicks(b.timeSlot, b.durationMinutes || 10).includes(tk)
+      );
+      if (overlapping.length > maxOcc) maxOcc = overlapping.length;
+      for (const b of overlapping) takenStations.add(b.station);
+    }
+    if (isBlocked) {
+      return { ok: false, reason: "BLOCKED", takenStations, minOpen: 0 };
+    }
+    const minOpen = Math.max(0, slotCap - maxOcc);
+    if (minOpen <= 0) {
+      return { ok: false, reason: isMeeting ? "BOOKED" : "FULL", takenStations, minOpen: 0 };
+    }
+    return { ok: true, reason: "", takenStations, minOpen };
+  }
+
+  // Strictly lock lab procedure duration to instructor's setting; meetings remain 10 or 20 min
+  let durationMinutes = isMeeting
+    ? Number(d.durationMinutes) === 20
+      ? 20
+      : 10
+    : d.visitReason
+    ? getProcedureDuration(d.visitReason, procDurations)
+    : 10;
 
   let canBook20 = true;
   let durationDisabledReason = "";
-  let durationMinutes = Number(d.durationMinutes) === 20 ? 20 : 10;
   let occupiedStations = new Set();
   let slotOptions = "";
   let previewRange = "";
+  let selectedSlotIssue = "";
 
   if (!isExtra) {
-    // Check if 20 minutes can fit starting at selectedSlot
-    const fits20InClass = canFitDurationInClass(cls, selectedSlot, 20);
-    const covered20 = getCoveredSlots(selectedSlot, 20);
-    const secondSlotOcc = fits20InClass ? getSlotOccupancy(covered20[1]) : null;
-    canBook20 =
-      fits20InClass && secondSlotOcc && !secondSlotOcc.isBlocked && !secondSlotOcc.isFull;
+    if (isMeeting) {
+      const check20 = evaluateWindow(selectedSlot, 20);
+      canBook20 = check20.ok;
+      if (!canBook20) durationDisabledReason = check20.reason;
+      if (durationMinutes === 20 && !canBook20) durationMinutes = 10;
 
-    if (!fits20InClass) durationDisabledReason = `Class ends at ${formatTime12h(cls.endTime)}`;
-    else if (secondSlotOcc?.isBlocked) durationDisabledReason = `${formatTime12h(covered20[1])} is blocked`;
-    else if (secondSlotOcc?.isFull) durationDisabledReason = `${formatTime12h(covered20[1])} is full`;
+      const selectedEval = evaluateWindow(selectedSlot, durationMinutes);
+      occupiedStations = selectedEval.takenStations;
+      if (!selectedEval.ok) selectedSlotIssue = selectedEval.reason;
 
-    if (durationMinutes === 20 && !canBook20) {
-      durationMinutes = 10;
+      slotOptions = meetingSlots
+        .map((s) => {
+          const ev = evaluateWindow(s.timeSlot, durationMinutes);
+          const suffix = ev.ok ? " (Open)" : ` — ${ev.reason}`;
+          return `<option value="${escapeHtml(s.timeSlot)}" ${s.timeSlot === selectedSlot ? "selected" : ""} ${!ev.ok && s.timeSlot !== selectedSlot ? "disabled" : ""}>${escapeHtml(s.startLabel)}${suffix}</option>`;
+        })
+        .join("");
+    } else {
+      const selectedEval = evaluateWindow(selectedSlot, durationMinutes);
+      occupiedStations = selectedEval.takenStations;
+      if (!selectedEval.ok) {
+        selectedSlotIssue = `${formatTime12h(selectedSlot)} cannot fit a ${durationMinutes}-minute appointment (${selectedEval.reason}). Please choose an open start time.`;
+      }
+
+      slotOptions = labStartTimes
+        .map((s) => {
+          const ev = evaluateWindow(s.timeSlot, durationMinutes);
+          const suffix = ev.ok
+            ? state.settings.stationsPerSlot === 1
+              ? " (Open)"
+              : ` (${ev.minOpen} open)`
+            : ` — ${ev.reason}`;
+          return `<option value="${escapeHtml(s.timeSlot)}" ${s.timeSlot === selectedSlot ? "selected" : ""} ${!ev.ok && s.timeSlot !== selectedSlot ? "disabled" : ""}>${escapeHtml(s.startLabel)}${suffix}</option>`;
+        })
+        .join("");
     }
-
-    // Occupied stations across ALL covered 10-minute slots for the chosen duration
-    const activeCovered = getCoveredSlots(selectedSlot, durationMinutes);
-    for (const s of activeCovered) {
-      const occ = getSlotOccupancy(s);
-      for (const st of occ.takenStations) occupiedStations.add(st);
-    }
-
-    slotOptions = slots
-      .map((s) => {
-        const occ = getSlotOccupancy(s.timeSlot);
-        const slotCap = isMeeting ? 1 : state.settings.stationsPerSlot;
-        const suffix = occ.isBlocked
-          ? " — BLOCKED"
-          : occ.isFull
-          ? isMeeting
-            ? " — BOOKED"
-            : " — FULL"
-          : isMeeting
-          ? " (Open)"
-          : ` (${slotCap - occ.count} open)`;
-        return `<option value="${escapeHtml(s.timeSlot)}" ${s.timeSlot === selectedSlot ? "selected" : ""} ${occ.isBlocked || (isMeeting && occ.isFull) ? "disabled" : ""}>${escapeHtml(s.startLabel)}${suffix}</option>`;
-      })
-      .join("");
 
     previewRange = formatSlotRange(selectedSlot, durationMinutes);
   }
@@ -216,7 +258,6 @@ export function renderIntakeDrawer(state) {
   }
 
   const reasonList = isMeeting ? MEETING_TOPICS : VISIT_REASONS;
-  const suggested = d.visitReason ? getSuggestedDuration(d.visitReason) : null;
   const isEditing = Boolean(d.editingId);
   const nextQueuePos = dayExtrasCount + 1;
 
@@ -244,7 +285,9 @@ export function renderIntakeDrawer(state) {
       : `✓ Join Extras Queue (${durationMinutes} min)`
     : isEditing
     ? "✓ Save Reschedule"
-    : `✓ Confirm (${durationMinutes} min)`;
+    : d.visitReason
+    ? `✓ Confirm (${durationMinutes} min)`
+    : "✓ Confirm Appointment";
 
   return `
     <div class="drawer-header">
@@ -262,7 +305,7 @@ export function renderIntakeDrawer(state) {
         <div class="ehr-card-header">
           <div class="ehr-card-title-group">
             <span class="sec-num-badge">01</span>
-            <span class="ehr-card-title">${isMeeting ? "Student &amp; 1-on-1 Meeting Time" : isExtra ? "Student &amp; Extras Standby Details" : "Student &amp; Same-Day Slot Details"}</span>
+            <span class="ehr-card-title">${isMeeting ? "Student &amp; 1-on-1 Meeting Topic" : "Student &amp; Lab Procedure"}</span>
           </div>
           <span style="font-size:11.5px;color:#dc2626;font-weight:700;">* Required fields</span>
         </div>
@@ -308,127 +351,6 @@ export function renderIntakeDrawer(state) {
             }
           </div>
 
-          <div class="form-grid-2">
-            <div class="form-field">
-              <label class="form-label">Appointment Date</label>
-              <input type="hidden" name="date" value="${escapeHtml(selectedDate)}" />
-              <div class="same-day-readonly-box tabular">📅 Today · ${escapeHtml(selectedDate)}</div>
-              <span class="form-help">Same-day booking only</span>
-            </div>
-
-            ${
-              isExtra
-                ? `
-              <div class="form-field">
-                <label class="form-label">Standby Queue Position</label>
-                <input type="hidden" name="timeSlot" value="EXTRA" />
-                <div class="same-day-readonly-box tabular">⚡ ${isEditing ? "Extras Standby Queue" : `Next Standby Position (#${nextQueuePos})`}</div>
-                <span class="form-help">Called in order as time allows</span>
-              </div>
-            `
-                : `
-              <div class="form-field">
-                <label class="form-label" for="intakeTimeSlot">Start Time <span class="req-star">*</span></label>
-                <select
-                  id="intakeTimeSlot"
-                  name="timeSlot"
-                  class="form-select"
-                  required
-                  data-action="drawer-field-change"
-                >
-                  ${slotOptions}
-                </select>
-                <span class="form-help tabular">Reserved: ${escapeHtml(previewRange)}</span>
-              </div>
-            `
-            }
-          </div>
-
-          <div class="form-field">
-            <label class="form-label">
-              Appointment Duration <span class="req-star">*</span>
-              ${suggested ? `<span style="font-weight:500;color:var(--mtech-maroon);margin-left:6px;">(Typical for ${escapeHtml(d.visitReason)}: ${suggested} min)</span>` : ""}
-            </label>
-            <div class="duration-radio-grid">
-              <label class="station-option ${durationMinutes === 10 ? "selected" : ""}">
-                <input
-                  type="radio"
-                  name="durationMinutes"
-                  value="10"
-                  ${durationMinutes === 10 ? "checked" : ""}
-                  data-action="drawer-duration-change"
-                />
-                <span>⏱ 10 Minutes</span>
-                <span style="font-size:10.5px;font-weight:500;color:var(--text-muted);">${isMeeting ? "Quick check-in (1 block)" : "Quick procedure (1 block)"}</span>
-              </label>
-
-              <label class="station-option ${durationMinutes === 20 ? "selected" : ""} ${!canBook20 ? "occupied" : ""}">
-                <input
-                  type="radio"
-                  name="durationMinutes"
-                  value="20"
-                  ${durationMinutes === 20 ? "checked" : ""}
-                  ${!canBook20 ? "disabled" : ""}
-                  data-action="drawer-duration-change"
-                />
-                <span>⏱ 20 Minutes</span>
-                <span style="font-size:10.5px;font-weight:500;color:${!canBook20 ? "#b91c1c" : "var(--text-muted)"};">
-                  ${!canBook20 ? escapeHtml(durationDisabledReason) : isMeeting ? "Extended advising (2 blocks)" : "Extended procedure (2 blocks)"}
-                </span>
-              </label>
-            </div>
-          </div>
-
-          ${
-            isMeeting
-              ? `
-            <div class="form-field">
-              <label class="form-label">Meeting Location</label>
-              <input type="hidden" name="station" value="${escapeHtml(MEETING_STATION)}" />
-              <div class="same-day-readonly-box">💬 ${escapeHtml(MEETING_STATION)} · ${escapeHtml(inst.name)}</div>
-              <span class="form-help">Does not occupy clinical exam rooms or phlebotomy stations</span>
-            </div>
-          `
-              : `
-            <div class="form-field">
-              <label class="form-label">${isExtra ? "Preferred Station / Exam Room" : "Station / Exam Room"} <span class="req-star">*</span></label>
-              <div class="station-radio-grid ${isExtra ? "four-col" : ""}">
-                ${stationList.map((st) => {
-                  const occ = !isExtra && occupiedStations.has(st);
-                  const sel = !occ && st === chosenStation;
-                  return `
-                    <label class="station-option ${sel ? "selected" : ""} ${occ ? "occupied" : ""}">
-                      <input
-                        type="radio"
-                        name="station"
-                        value="${escapeHtml(st)}"
-                        ${sel ? "checked" : ""}
-                        ${occ ? "disabled" : ""}
-                        data-action="drawer-field-change"
-                      />
-                      <span>${escapeHtml(st)}</span>
-                      <span style="font-size:10.5px;font-weight:600;color:${occ ? "#b91c1c" : "#15803d"};">
-                        ${isExtra ? "Standby" : occ ? "Occupied" : "Available"}
-                      </span>
-                    </label>
-                  `;
-                }).join("")}
-              </div>
-            </div>
-          `
-          }
-        </div>
-      </div>
-
-      <div class="ehr-card">
-        <div class="ehr-card-header purple">
-          <div class="ehr-card-title-group">
-            <span class="sec-num-badge">02</span>
-            <span class="ehr-card-title">${isMeeting ? "Meeting Topic &amp; Discussion Notes" : "Lab Skill &amp; Clinical Notes"}</span>
-          </div>
-          <span style="font-size:11.5px;color:#3f3f46;font-weight:600;">${isMeeting ? "1-on-1 Topic" : "Intake Reason"}</span>
-        </div>
-        <div class="ehr-card-body">
           <div class="form-field">
             <label class="form-label" for="${isMeeting ? "intakeVisitReason" : "intakeProcedureSearch"}">${isMeeting ? "Meeting Topic" : "Lab Skill / Procedure"} <span class="req-star">*</span></label>
             ${
@@ -474,15 +396,16 @@ export function renderIntakeDrawer(state) {
                     d.reasonFiltering ? (d.reasonQuery || "") : "",
                     d.visitReason || "",
                     Boolean(d.reasonFiltering),
-                    typeof d.reasonActiveIndex === "number" ? d.reasonActiveIndex : -1
+                    typeof d.reasonActiveIndex === "number" ? d.reasonActiveIndex : -1,
+                    procDurations
                   )}
                 </div>
               </div>
               <span class="form-help">
                 ${
                   d.visitReason
-                    ? `Selected: <strong>${escapeHtml(d.visitReason)}</strong> · Type to search another procedure or click ▾ to browse all ${VISIT_REASONS.length}.`
-                    : `Start typing any keyword (e.g., <em>strep</em>, <em>temp</em>, <em>injection</em>, <em>bandage</em>) or click to browse all ${VISIT_REASONS.length} procedures.`
+                    ? `Selected: <strong>${escapeHtml(d.visitReason)}</strong> · Assigned time is set by ${escapeHtml(inst.name)}.`
+                    : `Type any keyword (e.g., <em>strep</em>, <em>temp</em>, <em>inject</em>, <em>bandage</em>) or click to browse all ${VISIT_REASONS.length} procedures.`
                 }
               </span>
             `
@@ -507,6 +430,152 @@ export function renderIntakeDrawer(state) {
           `
               : ""
           }
+        </div>
+      </div>
+
+      <div class="ehr-card">
+        <div class="ehr-card-header purple">
+          <div class="ehr-card-title-group">
+            <span class="sec-num-badge">02</span>
+            <span class="ehr-card-title">${isMeeting ? "Meeting Time, Location &amp; Notes" : isExtra ? "Extras Standby, Assigned Length &amp; Notes" : "Same-Day Time Slot, Assigned Length &amp; Station"}</span>
+          </div>
+          <span style="font-size:11.5px;color:#3f3f46;font-weight:600;">${isMeeting ? "1-on-1 Slot" : "Instructor Time"}</span>
+        </div>
+        <div class="ehr-card-body">
+          <div class="form-field">
+            <label class="form-label">Appointment Duration <span class="req-star">*</span></label>
+            ${
+              isMeeting
+                ? `
+              <div class="duration-radio-grid">
+                <label class="station-option ${durationMinutes === 10 ? "selected" : ""}">
+                  <input
+                    type="radio"
+                    name="durationMinutes"
+                    value="10"
+                    ${durationMinutes === 10 ? "checked" : ""}
+                    data-action="drawer-duration-change"
+                  />
+                  <span>⏱ 10 Minutes</span>
+                  <span style="font-size:10.5px;font-weight:500;color:var(--text-muted);">Quick check-in (1 block)</span>
+                </label>
+
+                <label class="station-option ${durationMinutes === 20 ? "selected" : ""} ${!canBook20 ? "occupied" : ""}">
+                  <input
+                    type="radio"
+                    name="durationMinutes"
+                    value="20"
+                    ${durationMinutes === 20 ? "checked" : ""}
+                    ${!canBook20 ? "disabled" : ""}
+                    data-action="drawer-duration-change"
+                  />
+                  <span>⏱ 20 Minutes</span>
+                  <span style="font-size:10.5px;font-weight:500;color:${!canBook20 ? "#b91c1c" : "var(--text-muted)"};">
+                    ${!canBook20 ? escapeHtml(durationDisabledReason) : "Extended advising (2 blocks)"}
+                  </span>
+                </label>
+              </div>
+            `
+                : `
+              <input type="hidden" name="durationMinutes" value="${durationMinutes}" />
+              <div class="locked-duration-box ${d.visitReason ? "locked" : "pending"}">
+                ${
+                  d.visitReason
+                    ? `
+                  <div class="locked-duration-main">
+                    <span class="locked-dur-pill dur-${durationMinutes}">🔒 ${durationMinutes} Minutes</span>
+                    <span class="locked-dur-desc">Assigned for <strong>${escapeHtml(d.visitReason)}</strong></span>
+                  </div>
+                  <div class="locked-dur-sub">Set by ${escapeHtml(inst.name)} · Duration is locked for this procedure</div>
+                `
+                    : `
+                  <div class="locked-duration-main">
+                    <span class="locked-dur-pill pending">⏱ Select a procedure above</span>
+                    <span class="locked-dur-desc">Assigned time (10, 15, or 20 min) appears automatically</span>
+                  </div>
+                `
+                }
+              </div>
+            `
+            }
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-field">
+              <label class="form-label">Appointment Date</label>
+              <input type="hidden" name="date" value="${escapeHtml(selectedDate)}" />
+              <div class="same-day-readonly-box tabular">📅 Today · ${escapeHtml(selectedDate)}</div>
+              <span class="form-help">Same-day booking only</span>
+            </div>
+
+            ${
+              isExtra
+                ? `
+              <div class="form-field">
+                <label class="form-label">Standby Queue Position</label>
+                <input type="hidden" name="timeSlot" value="EXTRA" />
+                <div class="same-day-readonly-box tabular">⚡ ${isEditing ? "Extras Standby Queue" : `Next Standby Position (#${nextQueuePos})`}</div>
+                <span class="form-help">Called in order as time allows</span>
+              </div>
+            `
+                : `
+              <div class="form-field">
+                <label class="form-label" for="intakeTimeSlot">Start Time <span class="req-star">*</span></label>
+                <select
+                  id="intakeTimeSlot"
+                  name="timeSlot"
+                  class="form-select"
+                  required
+                  data-action="drawer-field-change"
+                >
+                  ${slotOptions}
+                </select>
+                <span class="form-help tabular" style="${selectedSlotIssue ? "color:#b91c1c;font-weight:700;" : ""}">
+                  ${selectedSlotIssue ? escapeHtml(selectedSlotIssue) : `Reserved: ${escapeHtml(previewRange)}`}
+                </span>
+              </div>
+            `
+            }
+          </div>
+
+          ${
+            isMeeting
+              ? `
+            <div class="form-field">
+              <label class="form-label">Meeting Location</label>
+              <input type="hidden" name="station" value="${escapeHtml(MEETING_STATION)}" />
+              <div class="same-day-readonly-box">💬 ${escapeHtml(MEETING_STATION)} · ${escapeHtml(inst.name)}</div>
+              <span class="form-help">Does not occupy clinical exam rooms or phlebotomy stations</span>
+            </div>
+          `
+              : `
+            <div class="form-field">
+              <label class="form-label">${isExtra ? "Preferred Station / Exam Room" : "Station / Exam Room"} <span class="req-star">*</span></label>
+              <div class="station-radio-grid ${isExtra ? "four-col" : ""}">
+                ${stationList.map((st) => {
+                  const occ = !isExtra && occupiedStations.has(st);
+                  const sel = !occ && st === chosenStation;
+                  return `
+                    <label class="station-option ${sel ? "selected" : ""} ${occ ? "occupied" : ""}">
+                      <input
+                        type="radio"
+                        name="station"
+                        value="${escapeHtml(st)}"
+                        ${sel ? "checked" : ""}
+                        ${occ ? "disabled" : ""}
+                        data-action="drawer-field-change"
+                      />
+                      <span>${escapeHtml(st)}</span>
+                      <span style="font-size:10.5px;font-weight:600;color:${occ ? "#b91c1c" : "#15803d"};">
+                        ${isExtra ? "Standby" : occ ? "Occupied" : "Available"}
+                      </span>
+                    </label>
+                  `;
+                }).join("")}
+              </div>
+            </div>
+          `
+          }
 
           <div class="form-field">
             <label class="form-label" for="intakeNotes">${isMeeting ? "Optional Notes — What would you like to discuss?" : "Optional Notes for Instructor or Lab Assistant"}</label>
@@ -524,11 +593,66 @@ export function renderIntakeDrawer(state) {
 
     <div class="drawer-footer">
       <button type="button" class="btn btn-white" data-action="close-drawer">Cancel</button>
-      <button type="submit" form="intakeForm" class="btn btn-green" ${d.submitting ? "disabled" : ""}>
+      <button type="submit" form="intakeForm" class="btn btn-green" ${d.submitting || (!isExtra && selectedSlotIssue) ? "disabled" : ""}>
         ${submitLabel}
       </button>
     </div>
   `;
+}
+
+export function renderProcedureTimesList(m) {
+  const query = String(m.searchQuery || "").trim().toLowerCase();
+  const tokens = query ? query.split(/\s+/).filter(Boolean) : [];
+  const filter = m.filter || "all";
+  const draft = m.draft || {};
+
+  const filtered = VISIT_REASONS.filter((proc) => {
+    const dur = normalizeDuration(draft[proc] ?? getSuggestedDuration(proc));
+    const isCustom = dur !== getSuggestedDuration(proc);
+    if (filter === "10" && dur !== 10) return false;
+    if (filter === "15" && dur !== 15) return false;
+    if (filter === "20" && dur !== 20) return false;
+    if (filter === "custom" && !isCustom) return false;
+    if (tokens.length > 0) {
+      const lower = proc.toLowerCase();
+      if (!tokens.every((t) => lower.includes(t))) return false;
+    }
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    return `<div class="procedure-empty-hint" style="padding:24px;">No procedures match this filter.</div>`;
+  }
+
+  return filtered
+    .map((proc) => {
+      const defDur = getSuggestedDuration(proc);
+      const dur = normalizeDuration(draft[proc] ?? defDur);
+      const isCustom = dur !== defDur;
+      return `
+        <div class="proc-time-row ${isCustom ? "is-custom" : ""}">
+          <div class="proc-time-name-col">
+            <span class="proc-time-name">${escapeHtml(proc)}</span>
+            ${isCustom ? `<span class="proc-custom-pill">Custom (default ${defDur}m)</span>` : ""}
+          </div>
+          <div class="proc-seg-group" role="group" aria-label="Duration for ${escapeHtml(proc)}">
+            ${ALLOWED_DURATIONS.map(
+              (opt) => `
+                <button
+                  type="button"
+                  class="proc-seg-btn ${dur === opt ? `active dur-${opt}` : ""}"
+                  data-action="proc-times-set"
+                  data-procedure="${escapeHtml(proc)}"
+                  data-duration="${opt}"
+                  aria-pressed="${dur === opt ? "true" : "false"}"
+                >${opt}m</button>
+              `
+            ).join("")}
+          </div>
+        </div>
+      `;
+    })
+    .join("");
 }
 
 /* ---------------- 7. Centered Modals ---------------- */
@@ -536,6 +660,91 @@ export function renderIntakeDrawer(state) {
 export function renderModal(state) {
   const m = state.modal;
   if (!m) return { html: "", sizeClass: "" };
+
+  // 0. Customize Instructor Procedure Times (10, 15, or 20 min — strictly locked for students)
+  if (m.type === "procedure-times") {
+    const inst = getSelectedInstructor(state);
+    const campus = getSelectedCampus(state);
+    const draft = m.draft || {};
+    const saved = state.procedureDurations || {};
+    const counts = { 10: 0, 15: 0, 20: 0, custom: 0, unsaved: 0 };
+    for (const proc of VISIT_REASONS) {
+      const defDur = getSuggestedDuration(proc);
+      const cur = normalizeDuration(draft[proc] ?? defDur);
+      const prev = normalizeDuration(saved[proc] ?? defDur);
+      counts[cur] += 1;
+      if (cur !== defDur) counts.custom += 1;
+      if (cur !== prev) counts.unsaved += 1;
+    }
+    const filter = m.filter || "all";
+
+    return {
+      sizeClass: "wide",
+      html: `
+        <div class="drawer-header">
+          <div>
+            <h2>⏱ Customize Procedure Times — ${escapeHtml(inst?.name || "Instructor")}</h2>
+            <div class="drawer-header-sub">${escapeHtml(campus?.name || "")} Campus · Choose 10, 15, or 20 min per procedure (strictly locked for students)</div>
+          </div>
+          <button type="button" class="close-icon-btn" data-action="close-modal">✕</button>
+        </div>
+        <div class="modal-body" style="gap:10px;">
+          ${m.error ? `<div class="form-error">${escapeHtml(m.error)}</div>` : ""}
+          <div class="info-banner" style="margin:0;">
+            <div>
+              <strong>Applies only to ${escapeHtml(inst?.name || "your")}'s schedule:</strong> Students cannot override these times when booking. Select <strong>10m</strong>, <strong>15m</strong>, or <strong>20m</strong> for any procedure below, then click <strong>Save Procedure Times</strong>.
+            </div>
+          </div>
+
+          <div class="proc-times-toolbar">
+            <div class="proc-times-search-wrap">
+              <span class="procedure-search-icon" aria-hidden="true">🔍</span>
+              <input
+                id="procTimesSearch"
+                type="search"
+                class="form-input procedure-search-input"
+                placeholder="Search ${VISIT_REASONS.length} procedures (e.g., Blood Pressure, ECG, Injection, Strep)..."
+                autocomplete="off"
+                value="${escapeHtml(m.searchQuery || "")}"
+                data-action="proc-times-search"
+              />
+            </div>
+            <div class="proc-times-bulk-row">
+              <div class="proc-filter-pills" id="procTimesFilterPills">
+                <button type="button" class="proc-filter-pill ${filter === "all" ? "active" : ""}" data-action="proc-times-filter" data-filter="all">All (${VISIT_REASONS.length})</button>
+                <button type="button" class="proc-filter-pill ${filter === "10" ? "active" : ""}" data-action="proc-times-filter" data-filter="10">10m (${counts[10]})</button>
+                <button type="button" class="proc-filter-pill ${filter === "15" ? "active" : ""}" data-action="proc-times-filter" data-filter="15">15m (${counts[15]})</button>
+                <button type="button" class="proc-filter-pill ${filter === "20" ? "active" : ""}" data-action="proc-times-filter" data-filter="20">20m (${counts[20]})</button>
+                <button type="button" class="proc-filter-pill ${filter === "custom" ? "active" : ""}" data-action="proc-times-filter" data-filter="custom">Custom (${counts.custom})</button>
+              </div>
+              <div class="proc-bulk-actions">
+                <span style="font-size:11px;font-weight:700;color:var(--text-muted);">Set all:</span>
+                <button type="button" class="btn btn-white btn-sm" data-action="proc-times-bulk" data-duration="10">10m</button>
+                <button type="button" class="btn btn-white btn-sm" data-action="proc-times-bulk" data-duration="15">15m</button>
+                <button type="button" class="btn btn-white btn-sm" data-action="proc-times-bulk" data-duration="20">20m</button>
+                <button type="button" class="btn btn-white btn-sm" data-action="proc-times-reset">Reset Defaults</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="proc-times-list" id="procTimesList">
+            ${renderProcedureTimesList(m)}
+          </div>
+        </div>
+        <div class="modal-footer" style="justify-content:space-between;align-items:center;">
+          <span id="procTimesStatusLabel" style="font-size:12px;font-weight:600;color:${counts.unsaved > 0 ? "var(--mtech-maroon)" : "var(--text-muted)"};">
+            ${counts.unsaved > 0 ? `${counts.unsaved} unsaved change${counts.unsaved === 1 ? "" : "s"}` : `${counts.custom} customized · All saved`}
+          </span>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn btn-white" data-action="close-modal">Cancel</button>
+            <button type="button" class="btn btn-green" data-action="save-procedure-times" ${m.submitting ? "disabled" : ""}>
+              ${m.submitting ? "Saving..." : "✓ Save Procedure Times"}
+            </button>
+          </div>
+        </div>
+      `,
+    };
+  }
 
   // A. Program Coordinator Master PIN Setup / Login
   if (m.type === "pin-setup" || m.type === "pin-login") {
@@ -896,7 +1105,7 @@ export function renderModal(state) {
         ? `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:18px;">No regular student lab appointments scheduled for this session.</td></tr>`
         : regularAll
             .map((b) => {
-              const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
+              const dur = normalizeDuration(b.durationMinutes);
               const reasonText =
                 b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
               return `
@@ -936,7 +1145,7 @@ export function renderModal(state) {
             <tbody>
               ${extrasAll
                 .map((b, idx) => {
-                  const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
+                  const dur = normalizeDuration(b.durationMinutes);
                   const reasonText =
                     b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
                   return `
@@ -981,7 +1190,7 @@ export function renderModal(state) {
             <tbody>
               ${meetingsAll
                 .map((b) => {
-                  const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
+                  const dur = normalizeDuration(b.durationMinutes);
                   const reasonText =
                     b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
                   return `
@@ -1054,7 +1263,7 @@ export function renderModal(state) {
   if (m.type === "confirm-cancel") {
     const b = state.bookings.find((x) => x.id === m.bookingId);
     if (!b) return { html: "", sizeClass: "narrow" };
-    const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
+    const dur = normalizeDuration(b.durationMinutes);
     const slotDesc = b.isMeeting
       ? `1-on-1 Instructor Meeting · ${formatSlotRange(b.timeSlot, dur)} (${dur} min)`
       : b.isExtra
@@ -1267,7 +1476,7 @@ export function renderModal(state) {
       state.bookings.find((x) => x.id === m.bookingId) ||
       state.coordinatorReport.bookings.find((x) => x.id === m.bookingId);
     if (!b) return { html: "", sizeClass: "narrow" };
-    const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
+    const dur = normalizeDuration(b.durationMinutes);
     const slotDesc = b.isMeeting
       ? `1-on-1 Meeting · ${formatSlotRange(b.timeSlot, dur)} (${dur} min)`
       : b.isExtra
@@ -1359,7 +1568,7 @@ export function renderPrintSheet(state) {
     const s = r.summary || {};
     const rows = (r.bookings || [])
       .map((b) => {
-        const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
+        const dur = normalizeDuration(b.durationMinutes);
         const reasonText =
           b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
         const slotText = b.isMeeting
@@ -1460,7 +1669,7 @@ export function renderPrintSheet(state) {
 
   const apptRows = regularAll
     .map((b) => {
-      const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
+      const dur = normalizeDuration(b.durationMinutes);
       const reasonText =
         b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
       return `
@@ -1483,7 +1692,7 @@ export function renderPrintSheet(state) {
 
   const extraRows = extrasAll
     .map((b, idx) => {
-      const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
+      const dur = normalizeDuration(b.durationMinutes);
       const reasonText =
         b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
       return `
@@ -1506,7 +1715,7 @@ export function renderPrintSheet(state) {
 
   const meetingRows = meetingsAll
     .map((b) => {
-      const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
+      const dur = normalizeDuration(b.durationMinutes);
       const reasonText =
         b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
       return `

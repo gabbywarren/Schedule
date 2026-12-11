@@ -9,6 +9,7 @@ import {
   getInitials,
   getReasonBadgeClass,
   getStatusMeta,
+  normalizeDuration,
 } from "./config.js";
 import {
   escapeHtml,
@@ -17,9 +18,10 @@ import {
   formatWeekRangeLabel,
   buildMonthGrid,
   generateClassSlots,
+  buildScheduleRows,
   formatSlotRange,
   formatTime12h,
-  getCoveredSlots,
+  getCoveredTicks,
 } from "./dateSlots.js";
 
 /* ---------------- Helper Lookups ---------------- */
@@ -476,11 +478,11 @@ export function renderLeftSidebar(state) {
   const slots = generateClassSlots(cls);
   const blockedSlotSet = new Set(dayBlocks.filter((b) => !b.isFullDay).map((b) => b.timeSlot));
 
-  const bookedUnits = regularAll.reduce((sum, b) => sum + ((b.durationMinutes || 10) === 20 ? 2 : 1), 0);
+  const bookedUnits = regularAll.reduce((sum, b) => sum + normalizeDuration(b.durationMinutes) / 10, 0);
   const totalCap = fullDayBlock
     ? 0
     : Math.max(0, (slots.length - blockedSlotSet.size) * state.settings.stationsPerSlot);
-  const openSlots = Math.max(0, totalCap - bookedUnits);
+  const openSlots = Math.max(0, Math.floor(totalCap - bookedUnits));
 
   const stationCounts = {};
   for (const st of STATIONS) stationCounts[st] = 0;
@@ -831,7 +833,7 @@ export function renderCoordinatorReportResults(state) {
       }</td></tr>`
     : r.bookings
         .map((b) => {
-          const dur = Number(b.durationMinutes) === 20 ? 20 : 10;
+          const dur = normalizeDuration(b.durationMinutes);
           const statusMeta = getStatusMeta(b.status);
           const reasonClass = getReasonBadgeClass(b.visitReason);
           const reasonText =
@@ -1239,7 +1241,7 @@ function renderDatePickerBar(state) {
 function renderAppointmentCard(booking, isInstructor, canEditDate) {
   const reasonClass = getReasonBadgeClass(booking.visitReason);
   const statusMeta = getStatusMeta(booking.status);
-  const duration = Number(booking.durationMinutes) === 20 ? 20 : 10;
+  const duration = normalizeDuration(booking.durationMinutes);
   const timeRangeLabel = formatSlotRange(booking.timeSlot, duration);
   const reasonDisplay =
     booking.visitReason === "Other" && booking.customReason
@@ -1272,7 +1274,7 @@ function renderAppointmentCard(booking, isInstructor, canEditDate) {
         ${statusHtml}
       </div>
       <div class="appt-badges-row">
-        <span class="duration-badge ${duration === 20 ? "dur-20" : ""}">⏱ ${duration} min · ${escapeHtml(timeRangeLabel)}</span>
+        <span class="duration-badge ${duration === 20 ? "dur-20" : duration === 15 ? "dur-15" : ""}">⏱ ${duration} min · ${escapeHtml(timeRangeLabel)}</span>
         <span class="reason-badge ${reasonClass}">${escapeHtml(reasonDisplay)}</span>
         <span class="station-badge">🏥 ${escapeHtml(booking.station)}</span>
       </div>
@@ -1311,11 +1313,12 @@ function renderAppointmentCard(booking, isInstructor, canEditDate) {
 }
 
 function renderContinuationCard(booking) {
-  const timeRange = formatSlotRange(booking.timeSlot, 20);
+  const dur = normalizeDuration(booking.durationMinutes);
+  const timeRange = formatSlotRange(booking.timeSlot, dur);
   return `
     <div class="continuation-card">
       <div class="continuation-card-title">
-        <span>↳ ${escapeHtml(booking.studentName)} (20-min appt continued)</span>
+        <span>↳ ${escapeHtml(booking.studentName)} (${dur}-min appt continued)</span>
         <span class="station-badge">🏥 ${escapeHtml(booking.station)}</span>
       </div>
       <div style="font-size:11.5px;">
@@ -1328,7 +1331,7 @@ function renderContinuationCard(booking) {
 function renderExtraQueueCard(booking, queuePos, isInstructor, canEditDate) {
   const reasonClass = getReasonBadgeClass(booking.visitReason);
   const statusMeta = getStatusMeta(booking.status);
-  const duration = Number(booking.durationMinutes) === 20 ? 20 : 10;
+  const duration = normalizeDuration(booking.durationMinutes);
   const reasonDisplay =
     booking.visitReason === "Other" && booking.customReason
       ? `Other: ${booking.customReason}`
@@ -1363,7 +1366,7 @@ function renderExtraQueueCard(booking, queuePos, isInstructor, canEditDate) {
         ${statusHtml}
       </div>
       <div class="appt-badges-row">
-        <span class="duration-badge ${duration === 20 ? "dur-20" : ""}">⏱ ${duration} min · Standby</span>
+        <span class="duration-badge ${duration === 20 ? "dur-20" : duration === 15 ? "dur-15" : ""}">⏱ ${duration} min · Standby</span>
         <span class="reason-badge ${reasonClass}">${escapeHtml(reasonDisplay)}</span>
         <span class="station-badge">🏥 ${escapeHtml(booking.station)}</span>
       </div>
@@ -1404,7 +1407,7 @@ function renderExtraQueueCard(booking, queuePos, isInstructor, canEditDate) {
 function renderInstructorMeetingCard(booking, isInstructor, canEditDate) {
   const reasonClass = getReasonBadgeClass(booking.visitReason);
   const statusMeta = getStatusMeta(booking.status);
-  const duration = Number(booking.durationMinutes) === 20 ? 20 : 10;
+  const duration = normalizeDuration(booking.durationMinutes);
   const timeRangeLabel = formatSlotRange(booking.timeSlot, duration);
   const reasonDisplay =
     booking.visitReason === "Other" && booking.customReason
@@ -1440,7 +1443,7 @@ function renderInstructorMeetingCard(booking, isInstructor, canEditDate) {
         ${statusHtml}
       </div>
       <div class="appt-badges-row">
-        <span class="duration-badge ${duration === 20 ? "dur-20" : ""}">⏱ ${duration} min · ${escapeHtml(timeRangeLabel)}</span>
+        <span class="duration-badge ${duration === 20 ? "dur-20" : duration === 15 ? "dur-15" : ""}">⏱ ${duration} min · ${escapeHtml(timeRangeLabel)}</span>
         <span class="reason-badge ${reasonClass}">${escapeHtml(reasonDisplay)}</span>
         <span class="station-badge">💬 ${escapeHtml(booking.station)}</span>
       </div>
@@ -1511,7 +1514,7 @@ function renderInstructorSchedule(state) {
             .join("")}
         </div>
         <div class="subtabs-group">
-          <span style="font-size:11.5px;font-weight:700;color:var(--text-muted);padding:0 6px;">1 active slot/student · 10 or 20 min · Extras queue below</span>
+          <span style="font-size:11.5px;font-weight:700;color:var(--text-muted);padding:0 6px;">1 active slot/student · 10, 15, or 20 min (set by instructor) · Extras queue below</span>
         </div>
       </div>
     `
@@ -1524,7 +1527,7 @@ function renderInstructorSchedule(state) {
           </span>
         </div>
         <div class="subtabs-group">
-          <span style="font-size:11.5px;font-weight:600;color:var(--text-muted);padding:0 6px;">${escapeHtml(campus.name)} Campus · ${state.settings.stationsPerSlot} ${state.settings.stationsPerSlot === 1 ? "student/slot" : "stations/slot"} · 10 or 20 min · Extras queue below</span>
+          <span style="font-size:11.5px;font-weight:600;color:var(--text-muted);padding:0 6px;">${escapeHtml(campus.name)} Campus · ${state.settings.stationsPerSlot} ${state.settings.stationsPerSlot === 1 ? "student/slot" : "stations/slot"} · 10, 15, or 20 min (set by instructor) · Extras queue below</span>
         </div>
       </div>
     `;
@@ -1558,22 +1561,7 @@ function renderInstructorSchedule(state) {
   const canBlockDate =
     canManage && state.selectedDate >= state.today && state.selectedDate <= (state.maxBlockDate || state.today);
 
-  const baseSlots = generateClassSlots(cls);
-  const slotSet = new Set(baseSlots.map((s) => s.timeSlot));
-  const extraSlots = [];
-  for (const b of regularAll) {
-    if (!slotSet.has(b.timeSlot)) {
-      slotSet.add(b.timeSlot);
-      extraSlots.push({
-        timeSlot: b.timeSlot,
-        label: formatSlotRange(b.timeSlot, b.durationMinutes || 10),
-        startLabel: formatTime12h(b.timeSlot),
-        canFit20: false,
-        isOffGrid: true,
-      });
-    }
-  }
-  const allSlots = [...baseSlots, ...extraSlots].sort((a, b) => a.timeSlot.localeCompare(b.timeSlot));
+  const allSlots = buildScheduleRows(cls, regularAll, dayBlocks, state.settings.stationsPerSlot);
 
   const slotsHtml = allSlots
     .map((slot, index) => {
@@ -1581,16 +1569,25 @@ function renderInstructorSchedule(state) {
       const startingAll = regularAll.filter((b) => b.timeSlot === slot.timeSlot);
       const startingVisible = regularVisible.filter((b) => b.timeSlot === slot.timeSlot);
 
-      // 20-min regular bookings that started in the previous 10-min slot and CONTINUE into this slot
-      const continuingAll = regularAll.filter(
-        (b) => b.timeSlot !== slot.timeSlot && getCoveredSlots(b.timeSlot, b.durationMinutes || 10).includes(slot.timeSlot)
-      );
-      const continuingVisible = regularVisible.filter(
-        (b) => b.timeSlot !== slot.timeSlot && getCoveredSlots(b.timeSlot, b.durationMinutes || 10).includes(slot.timeSlot)
-      );
+      // Continuing bookings from an earlier slot that overlap this row's start tick (mainly in multi-station mode)
+      const rowTicks = getCoveredTicks(slot.timeSlot, slot.durationMinutes || 10);
+      const continuingAll = slot.isDynamic
+        ? []
+        : regularAll.filter(
+            (b) =>
+              b.timeSlot !== slot.timeSlot &&
+              getCoveredTicks(b.timeSlot, b.durationMinutes || 10).some((tk) => rowTicks.includes(tk))
+          );
+      const continuingVisible = slot.isDynamic
+        ? []
+        : regularVisible.filter(
+            (b) =>
+              b.timeSlot !== slot.timeSlot &&
+              getCoveredTicks(b.timeSlot, b.durationMinutes || 10).some((tk) => rowTicks.includes(tk))
+          );
 
       const totalOccupiedInSlot = startingAll.length + continuingAll.length;
-      const slotBlock = fullDayBlock || slotBlockMap.get(slot.timeSlot) || null;
+      const slotBlock = fullDayBlock || slot.slotBlock || slotBlockMap.get(slot.timeSlot) || null;
       const openCount = slotBlock ? 0 : Math.max(0, state.settings.stationsPerSlot - totalOccupiedInSlot);
       const numLabel = String(index + 1).padStart(2, "0");
 
@@ -1599,14 +1596,18 @@ function renderInstructorSchedule(state) {
         ? `⛔ Blocked (${slotBlock.reason})`
         : state.settings.stationsPerSlot === 1
         ? openCount === 0
-          ? `Booked (${totalOccupiedInSlot}/1)`
+          ? `Booked (${startingAll[0] ? `${normalizeDuration(startingAll[0].durationMinutes)} min` : `${totalOccupiedInSlot}/1`})`
           : "1 slot open"
         : openCount === 0
         ? `Full (${totalOccupiedInSlot}/${state.settings.stationsPerSlot})`
         : `${openCount} of ${state.settings.stationsPerSlot} stations open`;
 
+      const canQuickBlockSlot =
+        !fullDayBlock &&
+        canBlockDate &&
+        generateClassSlots(cls).some((s) => s.timeSlot === slot.timeSlot);
       const quickBlockBtn =
-        !fullDayBlock && canBlockDate
+        canQuickBlockSlot
           ? slotBlock
             ? `<button type="button" class="btn btn-white btn-sm" data-action="unblock-time" data-block-id="${escapeHtml(slotBlock.id)}">Unblock</button>`
             : `<button type="button" class="btn btn-white btn-sm" data-action="open-block-modal" data-time-slot="${escapeHtml(slot.timeSlot)}">Block Slot</button>`
@@ -1634,12 +1635,18 @@ function renderInstructorSchedule(state) {
 
         let openCards = "";
         if (!state.searchQuery.trim() && !slotBlock && openCount > 0) {
+          const fitHint =
+            slot.maxAvailableDuration >= 20
+              ? "10, 15, or 20 min"
+              : slot.maxAvailableDuration >= 15
+              ? "10 or 15 min"
+              : "10 min only";
           for (let i = 0; i < openCount; i++) {
             if (isDateBookable) {
               openCards += `
                 <button type="button" class="open-slot-card" data-action="open-booking-drawer" data-time-slot="${escapeHtml(slot.timeSlot)}">
                   <span>+ Book Lab Appointment</span>
-                  <span class="open-sub">${state.settings.stationsPerSlot === 1 ? "Open Slot" : "Open Station"} · ${escapeHtml(slot.startLabel)} (${slot.canFit20 ? "10 or 20 min" : "10 min only"})</span>
+                  <span class="open-sub">${state.settings.stationsPerSlot === 1 ? "Open Slot" : "Open Station"} · ${escapeHtml(slot.startLabel)} (${fitHint})</span>
                 </button>
               `;
             } else {
@@ -1745,6 +1752,9 @@ function renderInstructorSchedule(state) {
         ${
           canManage
             ? `
+          <button type="button" class="btn btn-white" data-action="open-procedure-times">
+            ⏱ Procedure Times${state.customProcedureDurationCount > 0 ? ` (${state.customProcedureDurationCount})` : ""}
+          </button>
           <button type="button" class="btn btn-white" data-action="open-instructor-share">
             📋 Student Link &amp; Code
           </button>
@@ -1939,6 +1949,9 @@ export function renderBottomBar(state) {
   if (role === "instructor") {
     return `
       <div class="bottom-group">
+        <button type="button" class="btn btn-white" data-action="open-procedure-times">
+          ⏱ Procedure Times
+        </button>
         <button type="button" class="btn btn-white" data-action="open-instructor-share">
           📋 Student Link &amp; Code
         </button>
@@ -1981,7 +1994,7 @@ export function renderBottomBar(state) {
       </button>
       ${
         !inReport && inst
-          ? `<button type="button" class="btn btn-purple" data-action="open-block-modal">Block Lab Time</button>`
+          ? `<button type="button" class="btn btn-white" data-action="open-procedure-times">⏱ Procedure Times</button><button type="button" class="btn btn-purple" data-action="open-block-modal">Block Lab Time</button>`
           : ""
       }
     </div>

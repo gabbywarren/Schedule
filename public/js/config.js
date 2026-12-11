@@ -70,7 +70,8 @@ export const PROCEDURE_SUGGESTED_DURATIONS = {
   "Externship / Clinical Prep": 20,
 };
 
-export const ALLOWED_DURATIONS = [10, 20];
+export const ALLOWED_DURATIONS = [10, 15, 20];
+export const MEETING_DURATIONS = [10, 20];
 
 export const STATUS_STYLES = {
   "Scheduled": { pillClass: "scheduled", cardClass: "status-scheduled" },
@@ -255,8 +256,20 @@ export function getReasonBadgeClass(reason) {
   return "reason-indigo";
 }
 
+export function normalizeDuration(val) {
+  const n = Number(val);
+  return ALLOWED_DURATIONS.includes(n) ? n : 10;
+}
+
 export function getSuggestedDuration(reason) {
   return PROCEDURE_SUGGESTED_DURATIONS[reason] || 10;
+}
+
+export function getProcedureDuration(reason, customMap) {
+  if (customMap && Object.prototype.hasOwnProperty.call(customMap, reason)) {
+    return normalizeDuration(customMap[reason]);
+  }
+  return getSuggestedDuration(reason);
 }
 
 export function getStatusMeta(status) {
