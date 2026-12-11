@@ -7,7 +7,7 @@
  */
 
 import { api, setAccessTokens } from "./api.js";
-import { getSuggestedDuration, MEETING_STATION } from "./config.js";
+import { getSuggestedDuration, MEETING_STATION, VISIT_REASONS } from "./config.js";
 import {
   addDays,
   getWeekDates,
@@ -29,7 +29,7 @@ import {
   getSelectedInstructor,
   getSelectedClass,
 } from "./renderers.js";
-import { renderIntakeDrawer, renderModal, renderPrintSheet } from "./modals.js";
+import { renderIntakeDrawer, renderProcedureDropdownItems, renderModal, renderPrintSheet } from "./modals.js";
 
 const state = {
   today: "",
@@ -447,6 +447,10 @@ function openBookingDrawer(timeSlot = "", isExtra = false, isMeeting = false) {
     manualDurationChoice: false,
     studentName: "",
     visitReason: isMeeting ? "1-on-1 Check-In" : "",
+    reasonQuery: isMeeting ? "1-on-1 Check-In" : "",
+    reasonFiltering: false,
+    reasonDropdownOpen: false,
+    reasonActiveIndex: -1,
     customReason: "",
     station: isMeeting ? MEETING_STATION : isExtra ? "First Available" : "",
     notes: "",
@@ -470,6 +474,10 @@ function openRescheduleDrawer(bookingId) {
     manualDurationChoice: true,
     studentName: b.studentName,
     visitReason: b.visitReason,
+    reasonQuery: b.visitReason,
+    reasonFiltering: false,
+    reasonDropdownOpen: false,
+    reasonActiveIndex: -1,
     customReason: b.customReason || "",
     station: b.isMeeting ? MEETING_STATION : b.station,
     notes: b.notes || "",
@@ -595,9 +603,79 @@ function syncDrawerFromForm() {
 
 let coordSearchTimer = null;
 
+function updateProcedureDropdownDom() {
+  if (!state.drawer || state.drawer.isMeeting) return;
+  const combobox = document.getElementById("procedureCombobox");
+  const dropdown = document.getElementById("procedureDropdown");
+  const searchInput = document.getElementById("intakeProcedureSearch");
+  if (!combobox || !dropdown || !searchInput) return;
+
+  const isOpen = Boolean(state.drawer.reasonDropdownOpen);
+  combobox.classList.toggle("open", isOpen);
+  dropdown.classList.toggle("hidden", !isOpen);
+  searchInput.setAttribute("aria-expanded", isOpen ? "true" : "false");
+  searchInput.classList.toggle("has-selection", Boolean(state.drawer.visitReason));
+  const clearBtn = document.getElementById("procedureClearBtn");
+  if (clearBtn) {
+    clearBtn.classList.toggle("hidden", !(state.drawer.visitReason || state.drawer.reasonQuery));
+  }
+
+  if (isOpen) {
+    dropdown.innerHTML = renderProcedureDropdownItems(
+      state.drawer.reasonFiltering ? state.drawer.reasonQuery || "" : "",
+      state.drawer.visitReason || "",
+      Boolean(state.drawer.reasonFiltering),
+      typeof state.drawer.reasonActiveIndex === "number" ? state.drawer.reasonActiveIndex : -1
+    );
+    const activeOpt = dropdown.querySelector(".procedure-option.active");
+    if (activeOpt) activeOpt.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function applySelectedProcedure(reason, customReason = "") {
+  if (!state.drawer) return;
+  syncDrawerFromForm();
+  state.drawer.visitReason = reason;
+  state.drawer.reasonQuery = reason;
+  state.drawer.reasonFiltering = false;
+  state.drawer.reasonDropdownOpen = false;
+  state.drawer.reasonActiveIndex = -1;
+  if (reason === "Other" && customReason) {
+    state.drawer.customReason = customReason;
+  } else if (reason !== "Other") {
+    state.drawer.customReason = "";
+  }
+  if (!state.drawer.manualDurationChoice && reason) {
+    const cls = getSelectedClass(state);
+    const suggested = getSuggestedDuration(reason);
+    if (state.drawer.isExtra || (cls && canFitDurationInClass(cls, state.drawer.timeSlot, suggested))) {
+      state.drawer.durationMinutes = suggested;
+    }
+  }
+  els.intakeDrawer.innerHTML = renderIntakeDrawer(state);
+  if (reason === "Other") {
+    setTimeout(() => document.getElementById("intakeCustomReason")?.focus(), 20);
+  }
+}
+
 /* ---------------- Delegated Click Events ---------------- */
 
+document.addEventListener("focusin", (e) => {
+  if (e.target?.id === "intakeProcedureSearch" && state.drawer && !state.drawer.isMeeting) {
+    if (!state.drawer.reasonDropdownOpen) {
+      state.drawer.reasonDropdownOpen = true;
+      state.drawer.reasonActiveIndex = -1;
+      updateProcedureDropdownDom();
+    }
+  }
+});
+
 document.addEventListener("click", async (e) => {
+  if (state.drawer?.reasonDropdownOpen && !e.target.closest("#procedureCombobox")) {
+    state.drawer.reasonDropdownOpen = false;
+    state.drawer.reasonActiveIndex = -1;
+    updateProcedureDropdownDom();
+  }
   const target = e.target.closest("[data-action]");
   if (!target) return;
   const action = target.dataset.action;
@@ -1034,6 +1112,45 @@ document.addEventListener("click", async (e) => {
       }
       break;
     }
+
+    case "toggle-procedure-dropdown": {
+      if (!state.drawer || state.drawer.isMeeting) break;
+      const nextOpen = !state.drawer.reasonDropdownOpen;
+      state.drawer.reasonDropdownOpen = nextOpen;
+      if (nextOpen) {
+        state.drawer.reasonFiltering = false;
+        state.drawer.reasonActiveIndex = -1;
+      }
+      updateProcedureDropdownDom();
+      if (nextOpen) {
+        document.getElementById("intakeProcedureSearch")?.focus();
+      }
+      break;
+    }
+
+    case "clear-procedure-search": {
+      if (!state.drawer || state.drawer.isMeeting) break;
+      syncDrawerFromForm();
+      state.drawer.visitReason = "";
+      state.drawer.reasonQuery = "";
+      state.drawer.reasonFiltering = false;
+      state.drawer.reasonDropdownOpen = true;
+      state.drawer.reasonActiveIndex = -1;
+      state.drawer.customReason = "";
+      els.intakeDrawer.innerHTML = renderIntakeDrawer(state);
+      setTimeout(() => document.getElementById("intakeProcedureSearch")?.focus(), 10);
+      break;
+    }
+
+    case "select-procedure": {
+      applySelectedProcedure(target.dataset.value || "");
+      break;
+    }
+
+    case "select-procedure-other": {
+      applySelectedProcedure("Other", target.dataset.custom || "");
+      break;
+    }
   }
 });
 
@@ -1063,6 +1180,17 @@ document.addEventListener("input", (e) => {
     state.coordinatorReport.q = e.target.value;
     clearTimeout(coordSearchTimer);
     coordSearchTimer = setTimeout(() => loadCoordinatorReport({ partial: true }), 220);
+  } else if (action === "procedure-search-input" && state.drawer && !state.drawer.isMeeting) {
+    const val = e.target.value;
+    state.drawer.reasonQuery = val;
+    state.drawer.reasonFiltering = true;
+    state.drawer.reasonDropdownOpen = true;
+    state.drawer.reasonActiveIndex = val.trim() ? 0 : -1;
+    const exact = VISIT_REASONS.find((p) => p.toLowerCase() === val.trim().toLowerCase());
+    state.drawer.visitReason = exact || "";
+    const hidden = document.getElementById("intakeVisitReason");
+    if (hidden) hidden.value = state.drawer.visitReason;
+    updateProcedureDropdownDom();
   }
 });
 
@@ -1211,6 +1339,22 @@ document.addEventListener("submit", async (e) => {
     if (!cls) return;
     const isMeeting = Boolean(state.drawer.isMeeting);
     const isExtra = isMeeting ? false : Boolean(state.drawer.isExtra);
+    let resolvedReason = String(fd.get("visitReason") || "").trim();
+    let resolvedCustom = String(fd.get("customReason") || "").trim();
+    if (!isMeeting && !resolvedReason && state.drawer.reasonQuery) {
+      const exact = VISIT_REASONS.find(
+        (p) => p.toLowerCase() === state.drawer.reasonQuery.trim().toLowerCase()
+      );
+      if (exact) resolvedReason = exact;
+    }
+    if (!isMeeting && !resolvedReason) {
+      syncDrawerFromForm();
+      state.drawer.error = "Please search and select a lab skill / procedure from the list.";
+      state.drawer.reasonDropdownOpen = true;
+      els.intakeDrawer.innerHTML = renderIntakeDrawer(state);
+      setTimeout(() => document.getElementById("intakeProcedureSearch")?.focus(), 20);
+      return;
+    }
     const payload = {
       classId: cls.id,
       date: state.today,
@@ -1219,8 +1363,8 @@ document.addEventListener("submit", async (e) => {
       timeSlot: isExtra ? "EXTRA" : String(fd.get("timeSlot") || "").trim(),
       durationMinutes: Number(fd.get("durationMinutes")) === 20 ? 20 : 10,
       studentName: String(fd.get("studentName") || "").trim(),
-      visitReason: String(fd.get("visitReason") || "").trim(),
-      customReason: String(fd.get("customReason") || "").trim(),
+      visitReason: resolvedReason,
+      customReason: resolvedCustom,
       station: isMeeting
         ? MEETING_STATION
         : String(fd.get("station") || (isExtra ? "First Available" : "")).trim(),
@@ -1467,6 +1611,53 @@ document.addEventListener("submit", async (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
+  if (e.target?.id === "intakeProcedureSearch" && state.drawer && !state.drawer.isMeeting) {
+    const dropdown = document.getElementById("procedureDropdown");
+    const options = dropdown ? Array.from(dropdown.querySelectorAll(".procedure-option")) : [];
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (!state.drawer.reasonDropdownOpen) {
+        state.drawer.reasonDropdownOpen = true;
+        state.drawer.reasonActiveIndex = 0;
+        updateProcedureDropdownDom();
+      } else if (options.length > 0) {
+        state.drawer.reasonActiveIndex =
+          state.drawer.reasonActiveIndex < options.length - 1 ? state.drawer.reasonActiveIndex + 1 : 0;
+        updateProcedureDropdownDom();
+      }
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (state.drawer.reasonDropdownOpen && options.length > 0) {
+        state.drawer.reasonActiveIndex =
+          state.drawer.reasonActiveIndex > 0 ? state.drawer.reasonActiveIndex - 1 : options.length - 1;
+        updateProcedureDropdownDom();
+      }
+      return;
+    }
+    if (e.key === "Enter" && state.drawer.reasonDropdownOpen && options.length > 0) {
+      e.preventDefault();
+      const idx = state.drawer.reasonActiveIndex >= 0 ? state.drawer.reasonActiveIndex : 0;
+      const chosen = options[idx];
+      if (chosen) {
+        if (chosen.dataset.action === "select-procedure-other") {
+          applySelectedProcedure("Other", chosen.dataset.custom || "");
+        } else {
+          applySelectedProcedure(chosen.dataset.value || "");
+        }
+      }
+      return;
+    }
+    if (e.key === "Escape" && state.drawer.reasonDropdownOpen) {
+      e.preventDefault();
+      state.drawer.reasonDropdownOpen = false;
+      state.drawer.reasonActiveIndex = -1;
+      updateProcedureDropdownDom();
+      return;
+    }
+  }
+
   if (e.key === "Escape") {
     if (state.modal) {
       state.modal = null;

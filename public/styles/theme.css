@@ -2269,6 +2269,197 @@ button {
   color: var(--mtech-maroon);
 }
 
+/* ==========================================================================
+   Searchable Procedure Combobox (Intake Drawer)
+   ========================================================================== */
+
+.procedure-combobox {
+  position: relative;
+}
+
+.procedure-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.procedure-search-icon {
+  position: absolute;
+  left: 10px;
+  font-size: 13px;
+  pointer-events: none;
+  opacity: 0.7;
+}
+
+.procedure-search-input {
+  padding-left: 32px;
+  padding-right: 58px;
+}
+
+.procedure-search-input.has-selection {
+  border-color: var(--mtech-maroon);
+  background: #fffcfd;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.procedure-clear-btn,
+.procedure-toggle-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  height: 26px;
+  width: 26px;
+  font-size: 12px;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.procedure-clear-btn.hidden {
+  display: none;
+}
+
+.procedure-clear-btn {
+  right: 30px;
+}
+
+.procedure-toggle-btn {
+  right: 4px;
+  font-size: 14px;
+}
+
+.procedure-clear-btn:hover,
+.procedure-toggle-btn:hover {
+  background: #f1f1f4;
+  color: var(--mtech-maroon);
+}
+
+.procedure-combobox.open .procedure-toggle-btn {
+  color: var(--mtech-maroon);
+  transform: translateY(-50%) rotate(180deg);
+}
+
+.procedure-dropdown {
+  position: relative;
+  margin-top: 6px;
+  background: #ffffff;
+  border: 1px solid var(--mtech-maroon);
+  border-radius: var(--radius-md);
+  box-shadow: 0 6px 18px rgba(24, 24, 27, 0.1);
+  overflow: hidden;
+}
+
+.procedure-dropdown.hidden {
+  display: none;
+}
+
+.procedure-dropdown-header {
+  padding: 6px 10px;
+  background: #faf5f7;
+  border-bottom: 1px solid #ead8de;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--mtech-maroon);
+  letter-spacing: 0.01em;
+}
+
+.procedure-dropdown-list {
+  max-height: 230px;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.procedure-option {
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 5px;
+  padding: 7px 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  transition: background 0.1s ease, border-color 0.1s ease;
+}
+
+.procedure-option:hover,
+.procedure-option.active {
+  background: #fbf2f5;
+  border-color: #e6c6d0;
+  color: var(--mtech-maroon);
+}
+
+.procedure-option.selected {
+  background: #f6e7ec;
+  border-color: var(--mtech-maroon);
+  font-weight: 700;
+  color: var(--mtech-maroon);
+}
+
+.procedure-option-custom {
+  margin-top: 2px;
+  border-top: 1px dashed #e2d4d9;
+  color: #1e40af;
+}
+
+.procedure-option-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.procedure-option-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.procedure-dur-chip {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: #f4f4f5;
+  color: var(--text-secondary);
+  border: 1px solid #e4e4e7;
+}
+
+.procedure-option.selected .procedure-dur-chip,
+.procedure-option:hover .procedure-dur-chip,
+.procedure-option.active .procedure-dur-chip {
+  background: #ffffff;
+  border-color: #d9a7b6;
+  color: var(--mtech-maroon);
+}
+
+.procedure-check {
+  font-weight: 800;
+  color: var(--mtech-maroon);
+}
+
+.procedure-empty-hint {
+  padding: 10px 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
 .toast-region {
   position: fixed;
   right: 16px;

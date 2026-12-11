@@ -32,6 +32,87 @@ function getDayBlocks(state, date = state.selectedDate) {
   return state.blockedTimes.filter((bt) => bt.date === date);
 }
 
+export function filterProcedures(query) {
+  const tokens = String(query || "")
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!tokens.length) return VISIT_REASONS;
+  return VISIT_REASONS.filter((proc) => {
+    const lower = proc.toLowerCase();
+    return tokens.every((t) => lower.includes(t));
+  });
+}
+
+export function renderProcedureDropdownItems(query, selectedReason, filtering = false, activeIndex = -1) {
+  const trimmed = String(query || "").trim();
+  const effectiveQuery = filtering ? trimmed : "";
+  const matches = filterProcedures(effectiveQuery);
+  const countLabel = effectiveQuery
+    ? `${matches.length} matching procedure${matches.length === 1 ? "" : "s"}`
+    : `All ${VISIT_REASONS.length} procedures · Type to search or scroll`;
+
+  const optionHtml = matches
+    .map((proc, idx) => {
+      const typ = getSuggestedDuration(proc);
+      const isSelected = proc === selectedReason;
+      const isActive = idx === activeIndex;
+      return `
+        <button
+          type="button"
+          class="procedure-option ${isSelected ? "selected" : ""} ${isActive ? "active" : ""}"
+          role="option"
+          aria-selected="${isSelected ? "true" : "false"}"
+          data-action="select-procedure"
+          data-value="${escapeHtml(proc)}"
+          data-index="${idx}"
+        >
+          <span class="procedure-option-name">${escapeHtml(proc)}</span>
+          <span class="procedure-option-meta">
+            <span class="procedure-dur-chip">${typ}m</span>
+            ${isSelected ? `<span class="procedure-check">✓</span>` : ""}
+          </span>
+        </button>
+      `;
+    })
+    .join("");
+
+  const exactMatch = trimmed
+    ? VISIT_REASONS.some((p) => p.toLowerCase() === trimmed.toLowerCase())
+    : true;
+  const customFallbackHtml =
+    effectiveQuery && !exactMatch
+      ? `
+        <button
+          type="button"
+          class="procedure-option procedure-option-custom ${activeIndex === matches.length ? "active" : ""}"
+          role="option"
+          data-action="select-procedure-other"
+          data-custom="${escapeHtml(trimmed)}"
+          data-index="${matches.length}"
+        >
+          <span class="procedure-option-name">+ Use "<strong>${escapeHtml(trimmed)}</strong>" under Other</span>
+          <span class="procedure-option-meta"><span class="procedure-dur-chip">Custom</span></span>
+        </button>
+      `
+      : "";
+
+  const emptyNote =
+    matches.length === 0
+      ? `<div class="procedure-empty-hint">No listed procedure matches "${escapeHtml(trimmed)}".</div>`
+      : "";
+
+  return `
+    <div class="procedure-dropdown-header">${escapeHtml(countLabel)}</div>
+    <div class="procedure-dropdown-list" role="listbox">
+      ${emptyNote}
+      ${optionHtml}
+      ${customFallbackHtml}
+    </div>
+  `;
+}
+
 /* ---------------- 6. Patient-Style Intake Slide-Over Drawer ---------------- */
 
 export function renderIntakeDrawer(state) {
@@ -349,20 +430,63 @@ export function renderIntakeDrawer(state) {
         </div>
         <div class="ehr-card-body">
           <div class="form-field">
-            <label class="form-label" for="intakeVisitReason">${isMeeting ? "Meeting Topic" : "Lab Skill / Visit Reason"} <span class="req-star">*</span></label>
-            <select
-              id="intakeVisitReason"
-              name="visitReason"
-              class="form-select"
-              required
-              data-action="drawer-reason-change"
-            >
-              <option value="">${isMeeting ? "— Select meeting topic —" : "— Select clinical skill —"}</option>
-              ${reasonList.map((r) => {
-                const typ = getSuggestedDuration(r);
-                return `<option value="${escapeHtml(r)}" ${r === d.visitReason ? "selected" : ""}>${escapeHtml(r)} (${typ} min typical)</option>`;
-              }).join("")}
-            </select>
+            <label class="form-label" for="${isMeeting ? "intakeVisitReason" : "intakeProcedureSearch"}">${isMeeting ? "Meeting Topic" : "Lab Skill / Procedure"} <span class="req-star">*</span></label>
+            ${
+              isMeeting
+                ? `
+              <select
+                id="intakeVisitReason"
+                name="visitReason"
+                class="form-select"
+                required
+                data-action="drawer-reason-change"
+              >
+                <option value="">— Select meeting topic —</option>
+                ${reasonList.map((r) => {
+                  const typ = getSuggestedDuration(r);
+                  return `<option value="${escapeHtml(r)}" ${r === d.visitReason ? "selected" : ""}>${escapeHtml(r)} (${typ} min typical)</option>`;
+                }).join("")}
+              </select>
+            `
+                : `
+              <div class="procedure-combobox ${d.reasonDropdownOpen ? "open" : ""}" id="procedureCombobox">
+                <input type="hidden" id="intakeVisitReason" name="visitReason" value="${escapeHtml(d.visitReason || "")}" />
+                <div class="procedure-input-wrap">
+                  <span class="procedure-search-icon" aria-hidden="true">🔍</span>
+                  <input
+                    id="intakeProcedureSearch"
+                    type="text"
+                    class="form-input procedure-search-input ${d.visitReason ? "has-selection" : ""}"
+                    autocomplete="off"
+                    role="combobox"
+                    aria-expanded="${d.reasonDropdownOpen ? "true" : "false"}"
+                    aria-controls="procedureDropdown"
+                    aria-autocomplete="list"
+                    placeholder="Search or select a procedure (e.g., Blood Pressure, ECG, Butterfly)..."
+                    value="${escapeHtml(d.reasonFiltering ? (d.reasonQuery || "") : (d.visitReason || d.reasonQuery || ""))}"
+                    data-action="procedure-search-input"
+                  />
+                  <button type="button" id="procedureClearBtn" class="procedure-clear-btn ${d.visitReason || d.reasonQuery ? "" : "hidden"}" data-action="clear-procedure-search" title="Clear selection" aria-label="Clear procedure">✕</button>
+                  <button type="button" class="procedure-toggle-btn" data-action="toggle-procedure-dropdown" title="Browse all procedures" aria-label="Toggle procedure list">▾</button>
+                </div>
+                <div id="procedureDropdown" class="procedure-dropdown ${d.reasonDropdownOpen ? "" : "hidden"}">
+                  ${renderProcedureDropdownItems(
+                    d.reasonFiltering ? (d.reasonQuery || "") : "",
+                    d.visitReason || "",
+                    Boolean(d.reasonFiltering),
+                    typeof d.reasonActiveIndex === "number" ? d.reasonActiveIndex : -1
+                  )}
+                </div>
+              </div>
+              <span class="form-help">
+                ${
+                  d.visitReason
+                    ? `Selected: <strong>${escapeHtml(d.visitReason)}</strong> · Type to search another procedure or click ▾ to browse all ${VISIT_REASONS.length}.`
+                    : `Start typing any keyword (e.g., <em>strep</em>, <em>temp</em>, <em>injection</em>, <em>bandage</em>) or click to browse all ${VISIT_REASONS.length} procedures.`
+                }
+              </span>
+            `
+            }
           </div>
 
           ${
