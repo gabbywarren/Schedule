@@ -47,6 +47,7 @@ export function getSelectedClass(state) {
 
 function getDayBookings(state, date = state.selectedDate) {
   const query = state.searchQuery.trim().toLowerCase();
+  const canViewNoShowReason = Boolean(state.auth?.canManageSchedule);
   return state.bookings.filter((b) => {
     if (b.date !== date) return false;
     if (!query) return true;
@@ -55,7 +56,7 @@ function getDayBookings(state, date = state.selectedDate) {
       b.visitReason.toLowerCase().includes(query) ||
       (b.customReason || "").toLowerCase().includes(query) ||
       b.station.toLowerCase().includes(query) ||
-      (b.noShowReason || "").toLowerCase().includes(query) ||
+      (canViewNoShowReason && (b.noShowReason || "").toLowerCase().includes(query)) ||
       (b.notes || "").toLowerCase().includes(query)
     );
   });
@@ -1279,17 +1280,13 @@ function renderAppointmentCard(booking, isInstructor, canEditDate) {
         <span class="station-badge">🏥 ${escapeHtml(booking.station)}</span>
       </div>
       ${
-        booking.status === "No-Show"
+        isInstructor && booking.status === "No-Show"
           ? `<div class="appt-noshow-reason">
               <div>
                 <strong>⚠ No-Show / Not Completed:</strong>
                 ${escapeHtml(booking.noShowReason || "No reason recorded")}
               </div>
-              ${
-                isInstructor
-                  ? `<button type="button" class="noshow-edit-link" data-action="open-noshow-reason" data-booking-id="${escapeHtml(booking.id)}">Edit Reason</button>`
-                  : ""
-              }
+              <button type="button" class="noshow-edit-link" data-action="open-noshow-reason" data-booking-id="${escapeHtml(booking.id)}">Edit Reason</button>
             </div>`
           : ""
       }
@@ -1371,17 +1368,13 @@ function renderExtraQueueCard(booking, queuePos, isInstructor, canEditDate) {
         <span class="station-badge">🏥 ${escapeHtml(booking.station)}</span>
       </div>
       ${
-        booking.status === "No-Show"
+        isInstructor && booking.status === "No-Show"
           ? `<div class="appt-noshow-reason">
               <div>
                 <strong>⚠ No-Show / Not Completed:</strong>
                 ${escapeHtml(booking.noShowReason || "No reason recorded")}
               </div>
-              ${
-                isInstructor
-                  ? `<button type="button" class="noshow-edit-link" data-action="open-noshow-reason" data-booking-id="${escapeHtml(booking.id)}">Edit Reason</button>`
-                  : ""
-              }
+              <button type="button" class="noshow-edit-link" data-action="open-noshow-reason" data-booking-id="${escapeHtml(booking.id)}">Edit Reason</button>
             </div>`
           : ""
       }
@@ -1448,17 +1441,13 @@ function renderInstructorMeetingCard(booking, isInstructor, canEditDate) {
         <span class="station-badge">💬 ${escapeHtml(booking.station)}</span>
       </div>
       ${
-        booking.status === "No-Show"
+        isInstructor && booking.status === "No-Show"
           ? `<div class="appt-noshow-reason">
               <div>
                 <strong>⚠ No-Show / Not Completed:</strong>
                 ${escapeHtml(booking.noShowReason || "No reason recorded")}
               </div>
-              ${
-                isInstructor
-                  ? `<button type="button" class="noshow-edit-link" data-action="open-noshow-reason" data-booking-id="${escapeHtml(booking.id)}">Edit Reason</button>`
-                  : ""
-              }
+              <button type="button" class="noshow-edit-link" data-action="open-noshow-reason" data-booking-id="${escapeHtml(booking.id)}">Edit Reason</button>
             </div>`
           : ""
       }

@@ -549,7 +549,7 @@ function exportDailyRosterCsv() {
       b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason,
       b.station,
       b.status,
-      b.status === "No-Show" ? b.noShowReason || "" : "",
+      state.auth?.canManageSchedule && b.status === "No-Show" ? b.noShowReason || "" : "",
       b.notes || "",
     ];
   });
@@ -589,7 +589,7 @@ function exportCoordinatorCsv() {
       b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason,
       b.station,
       b.status,
-      b.status === "No-Show" ? b.noShowReason || "" : "",
+      state.auth?.canManageSchedule && b.status === "No-Show" ? b.noShowReason || "" : "",
       b.notes || "",
     ];
   });

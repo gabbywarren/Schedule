@@ -1098,6 +1098,7 @@ export function renderModal(state) {
     const meetingsAll = dayAll
       .filter((b) => b.isMeeting)
       .sort((a, b) => String(a.timeSlot || "").localeCompare(String(b.timeSlot || "")));
+    const canViewNoShowReason = Boolean(state.auth?.canManageSchedule);
     const dayBlocks = getDayBlocks(state, state.selectedDate);
 
     const rowsHtml =
@@ -1117,8 +1118,8 @@ export function renderModal(state) {
                   <td>${escapeHtml(b.station)}</td>
                   <td>${escapeHtml(b.status)}</td>
                   <td>
-                    ${b.status === "No-Show" && b.noShowReason ? `<div style="color:#991b1b;font-weight:700;">No-Show: ${escapeHtml(b.noShowReason)}</div>` : ""}
-                    ${b.notes ? escapeHtml(b.notes) : b.status === "No-Show" && b.noShowReason ? "" : "—"}
+                    ${canViewNoShowReason && b.status === "No-Show" && b.noShowReason ? `<div style="color:#991b1b;font-weight:700;">No-Show: ${escapeHtml(b.noShowReason)}</div>` : ""}
+                    ${b.notes ? escapeHtml(b.notes) : canViewNoShowReason && b.status === "No-Show" && b.noShowReason ? "" : "—"}
                   </td>
                 </tr>
               `;
@@ -1157,8 +1158,8 @@ export function renderModal(state) {
                       <td>${escapeHtml(b.station)}</td>
                       <td>${escapeHtml(b.status)}</td>
                       <td>
-                        ${b.status === "No-Show" && b.noShowReason ? `<div style="color:#991b1b;font-weight:700;">No-Show: ${escapeHtml(b.noShowReason)}</div>` : ""}
-                        ${b.notes ? escapeHtml(b.notes) : b.status === "No-Show" && b.noShowReason ? "" : "—"}
+                        ${canViewNoShowReason && b.status === "No-Show" && b.noShowReason ? `<div style="color:#991b1b;font-weight:700;">No-Show: ${escapeHtml(b.noShowReason)}</div>` : ""}
+                        ${b.notes ? escapeHtml(b.notes) : canViewNoShowReason && b.status === "No-Show" && b.noShowReason ? "" : "—"}
                       </td>
                     </tr>
                   `;
@@ -1202,8 +1203,8 @@ export function renderModal(state) {
                       <td>${escapeHtml(b.station)}</td>
                       <td>${escapeHtml(b.status)}</td>
                       <td>
-                        ${b.status === "No-Show" && b.noShowReason ? `<div style="color:#991b1b;font-weight:700;">No-Show: ${escapeHtml(b.noShowReason)}</div>` : ""}
-                        ${b.notes ? escapeHtml(b.notes) : b.status === "No-Show" && b.noShowReason ? "" : "—"}
+                        ${canViewNoShowReason && b.status === "No-Show" && b.noShowReason ? `<div style="color:#991b1b;font-weight:700;">No-Show: ${escapeHtml(b.noShowReason)}</div>` : ""}
+                        ${b.notes ? escapeHtml(b.notes) : canViewNoShowReason && b.status === "No-Show" && b.noShowReason ? "" : "—"}
                       </td>
                     </tr>
                   `;
@@ -1541,7 +1542,7 @@ export function renderModal(state) {
                   maxlength="300"
                   placeholder="Type why the procedure was not completed (e.g., student absent, unprepared for check-off, missing supplies, ran out of time)..."
                 >${escapeHtml(m.reason || "")}</textarea>
-                <span class="form-help">Saved to this student's clinical record and visible to the Program Coordinator in the 3-month archive.</span>
+                <span class="form-help">Saved to this student's clinical record (visible to instructors and the Program Coordinator only — hidden from students).</span>
               </div>
             </div>
           </div>
@@ -1654,6 +1655,7 @@ export function renderPrintSheet(state) {
   const meetingsAll = dayAll
     .filter((b) => b.isMeeting)
     .sort((a, b) => String(a.timeSlot || "").localeCompare(String(b.timeSlot || "")));
+  const canViewNoShowReason = Boolean(state.auth?.canManageSchedule);
   const dayBlocks = getDayBlocks(state, state.selectedDate);
 
   const blockRows = dayBlocks
@@ -1681,7 +1683,7 @@ export function renderPrintSheet(state) {
           <td>${escapeHtml(b.station)}</td>
           <td>${escapeHtml(b.status)}</td>
           <td>${
-            b.status === "No-Show" && b.noShowReason
+            canViewNoShowReason && b.status === "No-Show" && b.noShowReason
               ? `<strong>No-Show:</strong> ${escapeHtml(b.noShowReason)}${b.notes ? `<br />${escapeHtml(b.notes)}` : ""}`
               : escapeHtml(b.notes || "")
           }</td>
@@ -1704,7 +1706,7 @@ export function renderPrintSheet(state) {
           <td>${escapeHtml(b.station)}</td>
           <td>${escapeHtml(b.status)}</td>
           <td>${
-            b.status === "No-Show" && b.noShowReason
+            canViewNoShowReason && b.status === "No-Show" && b.noShowReason
               ? `<strong>No-Show:</strong> ${escapeHtml(b.noShowReason)}${b.notes ? `<br />${escapeHtml(b.notes)}` : ""}`
               : escapeHtml(b.notes || "")
           }</td>
@@ -1727,7 +1729,7 @@ export function renderPrintSheet(state) {
           <td>${escapeHtml(b.station)}</td>
           <td>${escapeHtml(b.status)}</td>
           <td>${
-            b.status === "No-Show" && b.noShowReason
+            canViewNoShowReason && b.status === "No-Show" && b.noShowReason
               ? `<strong>No-Show:</strong> ${escapeHtml(b.noShowReason)}${b.notes ? `<br />${escapeHtml(b.notes)}` : ""}`
               : escapeHtml(b.notes || "")
           }</td>
