@@ -2353,6 +2353,43 @@ async function handleUpdateInstructorProcedureDurations(instructorId, request, e
   });
 }
 
+async function handleClearSchedule(request, env) {
+  const access = await resolveAccessContext(request, env);
+  if (!access.isCoordinator) {
+    return errorResponse(
+      "Program Coordinator Master PIN authentication required.",
+      access.role === "guest" ? 401 : 403
+    );
+  }
+
+  const body = await readJsonBody(request);
+  if (String(body?.confirm || "").trim().toUpperCase() !== "CLEAR") {
+    return errorResponse('Confirmation required: type "CLEAR" to wipe all sign-ups and blocked times.', 400);
+  }
+
+  const [deletedBookings, deletedBlocks] = await env.DB.batch([
+    env.DB.prepare("DELETE FROM bookings"),
+    env.DB.prepare("DELETE FROM blocked_times"),
+  ]);
+
+  const bookingsRemoved = deletedBookings.meta?.changes ?? 0;
+  const blocksRemoved = deletedBlocks.meta?.changes ?? 0;
+
+  console.log(
+    JSON.stringify({
+      message: "schedule_cleared_by_coordinator",
+      bookingsRemoved,
+      blocksRemoved,
+    })
+  );
+
+  return jsonResponse({
+    ok: true,
+    deletedBookings: bookingsRemoved,
+    deletedBlocks: blocksRemoved,
+  });
+}
+
 /* ---------------- Main Worker Export ---------------- */
 
 export default {
@@ -2399,6 +2436,9 @@ export default {
       }
       if (method === "POST" && pathname === "/api/coordinator/tokens/regenerate") {
         return await handleRegenerateToken(request, env);
+      }
+      if (method === "POST" && pathname === "/api/coordinator/clear-schedule") {
+        return await handleClearSchedule(request, env);
       }
 
       if (method === "POST" && pathname === "/api/auth/setup-pin") return await handleSetupPin(request, env, isHttps);

@@ -1934,6 +1934,41 @@ document.addEventListener("submit", async (e) => {
     return;
   }
 
+  if (action === "submit-clear-schedule" && state.modal) {
+    if (!state.auth.isCoordinator) return;
+    const confirmText = String(fd.get("confirmText") || "").trim().toUpperCase();
+    if (confirmText !== "CLEAR") {
+      state.modal.error = 'Please type "CLEAR" in the confirmation box to clear the schedule and sign-ups.';
+      state.modal.success = "";
+      renderAll();
+      return;
+    }
+    state.modal.submitting = true;
+    state.modal.error = "";
+    state.modal.success = "";
+    renderAll();
+    try {
+      const res = await api.clearSchedule("CLEAR");
+      state.bookings = [];
+      state.blockedTimes = [];
+      state.coordinatorReport.bookings = [];
+      state.coordinatorReport.studentNames = [];
+      state.modal.submitting = false;
+      const bCount = Number(res.deletedBookings || 0);
+      const blkCount = Number(res.deletedBlocks || 0);
+      const msg = `Cleared ${bCount} sign-up${bCount === 1 ? "" : "s"} and ${blkCount} blocked time${blkCount === 1 ? "" : "s"} across all campuses.`;
+      state.modal.success = msg;
+      showToast(msg);
+      await loadInitialRoleData();
+      renderAll();
+    } catch (err) {
+      state.modal.submitting = false;
+      state.modal.error = err.message;
+      renderAll();
+    }
+    return;
+  }
+
   if (action === "submit-no-show-reason" && state.modal) {
     const bookingId = String(fd.get("bookingId") || state.modal.bookingId || "").trim();
     const reason = String(fd.get("noShowReason") || "").trim();

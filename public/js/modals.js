@@ -1175,9 +1175,47 @@ export function renderModal(state) {
               </div>
             </div>
             <div class="ehr-card-body" style="font-size:12.5px;color:var(--text-secondary);">
-              Students can only book <strong>1 active procedure</strong> for <strong>today (${escapeHtml(state.today)})</strong>, and must be marked <strong>Completed</strong> before signing up again or joining the <strong>Extras</strong> queue. Past rosters remain archived in <strong>Cloudflare D1</strong> for 90 days (auto-purging records older than <strong>${escapeHtml(state.purgeCutoffDate)}</strong>).
+              Students can only book <strong>1 active slot</strong> (Procedure or Practice) for <strong>today (${escapeHtml(state.today)})</strong>, and must be marked <strong>Completed</strong> before signing up again or joining the <strong>Extras</strong> queue. Past rosters remain archived in <strong>Cloudflare D1</strong> for 90 days (auto-purging records older than <strong>${escapeHtml(state.purgeCutoffDate)}</strong>).
             </div>
           </div>
+
+          ${
+            state.auth?.isCoordinator
+              ? `
+            <form id="clearScheduleForm" class="ehr-card danger-zone-card" data-action="submit-clear-schedule">
+              <div class="ehr-card-header danger">
+                <div class="ehr-card-title-group">
+                  <span class="sec-num-badge">04</span>
+                  <span class="ehr-card-title">Danger Zone — Clear Entire Schedule &amp; Sign-Ups</span>
+                </div>
+                <span style="font-size:11px;font-weight:700;color:#991b1b;">Coordinator Only</span>
+              </div>
+              <div class="ehr-card-body">
+                <p style="margin:0 0 10px;font-size:12.5px;color:var(--text-secondary);">
+                  Permanently deletes <strong>all student sign-ups</strong> (regular slots, practices, extras queue, 1-on-1 meetings, and 90-day archive) and <strong>all blocked lab times</strong> across all 5 campuses. Instructor names, private links, student class codes, Master PIN, and custom procedure/practice times are <strong>not</strong> affected.
+                </p>
+                <div class="form-field" style="margin-bottom:10px;">
+                  <label class="form-label" for="clearScheduleConfirm">Type <code>CLEAR</code> to confirm <span class="req-star">*</span></label>
+                  <input
+                    id="clearScheduleConfirm"
+                    name="confirmText"
+                    type="text"
+                    class="form-input"
+                    autocomplete="off"
+                    required
+                    placeholder="Type CLEAR to enable wiping the schedule"
+                  />
+                </div>
+                <div style="display:flex;justify-content:flex-end;">
+                  <button type="submit" class="btn btn-danger" ${m.submitting ? "disabled" : ""}>
+                    ${m.submitting ? "Clearing..." : "🗑 Clear Entire Schedule & Sign-Ups"}
+                  </button>
+                </div>
+              </div>
+            </form>
+          `
+              : ""
+          }
         </div>
         <div class="drawer-footer">
           <button type="button" class="btn btn-white" data-action="lock-instructor">🔒 Sign Out Coordinator</button>

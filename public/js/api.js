@@ -162,6 +162,13 @@ export const api = {
     return request("/api/settings", { method: "PUT", body: settings });
   },
 
+  clearSchedule(confirm = "CLEAR") {
+    return request("/api/coordinator/clear-schedule", {
+      method: "POST",
+      body: { confirm },
+    });
+  },
+
   createBlocks(payload) {
     return request("/api/blocks", { method: "POST", body: payload });
   },

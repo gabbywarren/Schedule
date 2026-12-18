@@ -2713,6 +2713,34 @@ button {
   color: #047857;
 }
 
+.danger-zone-card {
+  border-color: #fca5a5;
+}
+
+.ehr-card-header.danger {
+  background: #fef2f2;
+  border-bottom-color: #fecaca;
+}
+
+.ehr-card-header.danger .sec-num-badge {
+  background: #b91c1c;
+  color: #ffffff;
+}
+
+.ehr-card-header.danger .ehr-card-title {
+  color: #991b1b;
+}
+
+.btn-danger {
+  background: #b91c1c;
+  color: #ffffff;
+  border: 1px solid #991b1b;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #991b1b;
+}
+
 .locked-duration-main {
   display: flex;
   align-items: center;
