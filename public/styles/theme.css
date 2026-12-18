@@ -1451,6 +1451,21 @@ button {
 .reason-emerald  { background: #dcfce7; color: #166534; border-color: #86efac; }
 .reason-indigo   { background: #e0e7ff; color: #3730a3; border-color: #a5b4fc; }
 .reason-meeting  { background: #e0f2fe; color: #1e3a5f; border-color: #93c5fd; }
+.reason-practice { background: #ecfdf5; color: #065f46; border-color: #6ee7b7; }
+
+.practice-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 800;
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #6ee7b7;
+  letter-spacing: 0.01em;
+}
 
 .status-pill {
   display: inline-flex;
@@ -1698,16 +1713,65 @@ button {
   width: min(440px, calc(100vw - 24px));
 }
 
+.drawer-body > *,
+.modal-body > * {
+  flex-shrink: 0;
+}
+
 .modal-container.wide {
-  width: min(860px, calc(100vw - 24px));
+  width: min(940px, calc(100vw - 24px));
+}
+
+.modal-container.share-links-modal {
+  height: min(88vh, 840px);
+  max-height: calc(100vh - 28px);
 }
 
 .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 14px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.share-links-toolbar {
+  flex-shrink: 0;
+  padding: 10px 16px;
+  background: #ffffff;
+  border-bottom: 1px solid var(--card-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.share-links-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.share-links-scroll {
+  padding: 12px 16px 16px;
+}
+
+.share-class-row {
+  padding-top: 7px;
+  border-top: 1px dashed #d4d4d8;
+}
+
+.share-class-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
 }
 
 /* Form Elements */
@@ -2495,6 +2559,158 @@ button {
 .locked-duration-box.pending {
   border-color: #d4d4d8;
   background: #f8f8fa;
+}
+
+.locked-duration-box.practice {
+  border-color: #6ee7b7;
+  background: #ecfdf5;
+}
+
+/* Sign-Up Type (Procedure vs Practice) Selector Cards */
+.booking-type-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.booking-type-option {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  border: 1.5px solid #d4d4d8;
+  background: #ffffff;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.booking-type-option input[type="radio"] {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.booking-type-option:hover {
+  border-color: var(--mtech-maroon);
+  background: #fffafb;
+}
+
+.booking-type-option.selected.procedure {
+  border-color: var(--mtech-maroon);
+  background: #fbf2f5;
+  box-shadow: 0 0 0 2px rgba(109, 0, 32, 0.12);
+}
+
+.booking-type-option.selected.practice {
+  border-color: #059669;
+  background: #ecfdf5;
+  box-shadow: 0 0 0 2px rgba(5, 150, 105, 0.14);
+}
+
+.booking-type-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.booking-type-option.selected.procedure .booking-type-title {
+  color: var(--mtech-maroon);
+}
+
+.booking-type-option.selected.practice .booking-type-title {
+  color: #047857;
+}
+
+.booking-type-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.3;
+}
+
+.procedure-combobox.disabled .procedure-search-input {
+  background: #f4f4f5;
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.procedure-option-general {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  margin-bottom: 3px;
+}
+
+.procedure-option-general:hover,
+.procedure-option-general.active {
+  background: #dcfce7;
+  border-color: #34d399;
+  color: #065f46;
+}
+
+.procedure-practice-tag {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+}
+
+.procedure-practice-tag.general {
+  background: #059669;
+  color: #ffffff;
+  border-color: #059669;
+}
+
+/* Procedure & Practice Times Tabs */
+.proc-times-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.proc-times-tab {
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1.5px solid #d4d4d8;
+  background: #ffffff;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.12s ease;
+  text-align: center;
+}
+
+.proc-times-tab:hover {
+  border-color: var(--mtech-maroon);
+  color: var(--mtech-maroon);
+}
+
+.proc-times-tab.active {
+  background: var(--mtech-maroon);
+  border-color: var(--mtech-maroon);
+  color: #ffffff;
+}
+
+.proc-times-tab.practice-tab.active {
+  background: #047857;
+  border-color: #047857;
+  color: #ffffff;
+}
+
+.proc-time-row.is-general-practice {
+  background: #f0fdf4;
+  border-bottom: 1.5px solid #a7f3d0;
+}
+
+.kpi-card.practice {
+  border-top-color: #059669;
+}
+.kpi-card.practice .kpi-value {
+  color: #047857;
 }
 
 .locked-duration-main {

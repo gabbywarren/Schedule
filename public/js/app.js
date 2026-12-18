@@ -10,9 +10,13 @@ import { api, setAccessTokens } from "./api.js";
 import {
   getSuggestedDuration,
   getProcedureDuration,
+  getSuggestedPracticeDuration,
+  getPracticeDuration,
   normalizeDuration,
+  GENERAL_PRACTICE_REASON,
   MEETING_STATION,
   VISIT_REASONS,
+  PRACTICE_REASONS,
 } from "./config.js";
 import {
   addDays,
@@ -39,6 +43,7 @@ import {
   renderIntakeDrawer,
   renderProcedureDropdownItems,
   renderProcedureTimesList,
+  renderShareLinksCards,
   renderModal,
   renderPrintSheet,
 } from "./modals.js";
@@ -60,6 +65,8 @@ const state = {
   },
   procedureDurations: {},
   customProcedureDurationCount: 0,
+  practiceDurations: {},
+  customPracticeDurationCount: 0,
   auth: {
     role: "guest",
     isCoordinator: false,
@@ -197,12 +204,16 @@ function renderAll() {
   if (state.modal) {
     const { html, sizeClass } = renderModal(state);
     els.modalBackdrop.classList.remove("hidden");
-    els.modalContainer.classList.remove("hidden", "narrow", "wide");
-    if (sizeClass) els.modalContainer.classList.add(sizeClass);
+    els.modalContainer.className = "modal-container";
+    if (sizeClass) {
+      for (const clsName of String(sizeClass).split(/\s+/).filter(Boolean)) {
+        els.modalContainer.classList.add(clsName);
+      }
+    }
     els.modalContainer.innerHTML = html;
   } else {
     els.modalBackdrop.classList.add("hidden");
-    els.modalContainer.classList.add("hidden", "narrow", "wide");
+    els.modalContainer.className = "modal-container hidden";
     els.modalContainer.innerHTML = "";
   }
 }
@@ -325,6 +336,8 @@ async function loadActiveSchedule() {
     state.blockedTimes = data.blockedTimes || [];
     state.procedureDurations = data.procedureDurations || {};
     state.customProcedureDurationCount = Number(data.customProcedureDurationCount || 0);
+    state.practiceDurations = data.practiceDurations || {};
+    state.customPracticeDurationCount = Number(data.customPracticeDurationCount || 0);
     if (data.settings) state.settings = { ...state.settings, ...data.settings };
     state.lastSyncClock = formatLocalClock();
   } catch (err) {
@@ -457,6 +470,7 @@ function openBookingDrawer(timeSlot = "", isExtra = false, isMeeting = false) {
     editingId: null,
     isExtra: isMeeting ? false : Boolean(isExtra),
     isMeeting: Boolean(isMeeting),
+    bookingType: "",
     date: state.today,
     timeSlot: defaultSlot,
     durationMinutes: 10,
@@ -484,12 +498,15 @@ function openRescheduleDrawer(bookingId) {
     editingId: b.id,
     isExtra: Boolean(b.isExtra),
     isMeeting: Boolean(b.isMeeting),
+    bookingType: b.isMeeting ? "" : b.isPractice ? "practice" : "procedure",
     date: state.today,
     timeSlot: b.isExtra ? "EXTRA" : b.timeSlot,
     durationMinutes: b.isMeeting
       ? Number(b.durationMinutes) === 20
         ? 20
         : 10
+      : b.isPractice
+      ? getPracticeDuration(b.visitReason, state.practiceDurations)
       : getProcedureDuration(b.visitReason, state.procedureDurations),
     manualDurationChoice: true,
     studentName: b.studentName,
@@ -534,9 +551,16 @@ function exportDailyRosterCsv() {
     const listType = b.isMeeting
       ? "Instructor Meeting (1-on-1)"
       : b.isExtra
-      ? `Extras #${++extraNum}`
-      : "Regular Slot";
+      ? `Extras #${++extraNum}${b.isPractice ? " (Practice)" : " (Procedure)"}`
+      : b.isPractice
+      ? "Regular Slot (Practice)"
+      : "Regular Slot (Procedure)";
     const timeLabel = b.isExtra ? "Standby Queue" : formatSlotRange(b.timeSlot, dur);
+    const baseReason = b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
+    const csvReason =
+      b.isPractice && !b.isMeeting && b.visitReason !== GENERAL_PRACTICE_REASON
+        ? `Practice: ${baseReason}`
+        : baseReason;
     return [
       campus.name,
       inst.name,
@@ -546,7 +570,7 @@ function exportDailyRosterCsv() {
       timeLabel,
       String(dur),
       b.studentName,
-      b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason,
+      csvReason,
       b.station,
       b.status,
       state.auth?.canManageSchedule && b.status === "No-Show" ? b.noShowReason || "" : "",
@@ -577,16 +601,27 @@ function exportCoordinatorCsv() {
   ];
   const rows = (r.bookings || []).map((b) => {
     const dur = normalizeDuration(b.durationMinutes);
+    const baseReason = b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
+    const csvReason =
+      b.isPractice && !b.isMeeting && b.visitReason !== GENERAL_PRACTICE_REASON
+        ? `Practice: ${baseReason}`
+        : baseReason;
     return [
       b.date,
       b.campusName,
       b.instructorName,
       b.classLabel,
-      b.isMeeting ? "Instructor Meeting (1-on-1)" : b.isExtra ? "Extras Queue" : "Regular Slot",
+      b.isMeeting
+        ? "Instructor Meeting (1-on-1)"
+        : b.isExtra
+        ? `Extras Queue (${b.isPractice ? "Practice" : "Procedure"})`
+        : b.isPractice
+        ? "Regular Slot (Practice)"
+        : "Regular Slot (Procedure)",
       b.isExtra ? "Standby Queue" : formatSlotRange(b.timeSlot, dur),
       String(dur),
       b.studentName,
-      b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason,
+      csvReason,
       b.station,
       b.status,
       state.auth?.canManageSchedule && b.status === "No-Show" ? b.noShowReason || "" : "",
@@ -610,6 +645,10 @@ function syncDrawerFromForm() {
   if (!form || !state.drawer) return;
   const fd = new FormData(form);
   state.drawer.studentName = String(fd.get("studentName") || "");
+  if (!state.drawer.isMeeting) {
+    const bt = String(fd.get("bookingType") || "");
+    if (bt === "procedure" || bt === "practice") state.drawer.bookingType = bt;
+  }
   state.drawer.date = state.today;
   state.drawer.timeSlot = String(fd.get("timeSlot") || state.drawer.timeSlot);
   const durVal = Number(fd.get("durationMinutes"));
@@ -640,13 +679,15 @@ function updateProcedureDropdownDom() {
     clearBtn.classList.toggle("hidden", !(state.drawer.visitReason || state.drawer.reasonQuery));
   }
 
-  if (isOpen) {
+  if (isOpen && state.drawer.bookingType) {
+    const isPractice = state.drawer.bookingType === "practice";
     dropdown.innerHTML = renderProcedureDropdownItems(
       state.drawer.reasonFiltering ? state.drawer.reasonQuery || "" : "",
       state.drawer.visitReason || "",
       Boolean(state.drawer.reasonFiltering),
       typeof state.drawer.reasonActiveIndex === "number" ? state.drawer.reasonActiveIndex : -1,
-      state.procedureDurations
+      isPractice ? state.practiceDurations : state.procedureDurations,
+      isPractice
     );
     const activeOpt = dropdown.querySelector(".procedure-option.active");
     if (activeOpt) activeOpt.scrollIntoView({ block: "nearest" });
@@ -656,40 +697,116 @@ function updateProcedureDropdownDom() {
 function updateProcedureTimesModalDom() {
   const m = state.modal;
   if (!m || m.type !== "procedure-times") return;
+  const isPracticeTab = m.tab === "practice";
   const listEl = document.getElementById("procTimesList");
   if (listEl) listEl.innerHTML = renderProcedureTimesList(m);
 
-  const draft = m.draft || {};
-  const saved = state.procedureDurations || {};
-  const counts = { 10: 0, 15: 0, 20: 0, custom: 0, unsaved: 0 };
+  const procDraft = m.draft || {};
+  const pracDraft = m.practiceDraft || {};
+  const savedProc = state.procedureDurations || {};
+  const savedPrac = state.practiceDurations || {};
+
+  let procCustom = 0;
+  let procUnsaved = 0;
+  const procCounts = { 10: 0, 15: 0, 20: 0 };
   for (const proc of VISIT_REASONS) {
     const defDur = getSuggestedDuration(proc);
-    const cur = normalizeDuration(draft[proc] ?? defDur);
-    const prev = normalizeDuration(saved[proc] ?? defDur);
-    counts[cur] += 1;
-    if (cur !== defDur) counts.custom += 1;
-    if (cur !== prev) counts.unsaved += 1;
+    const cur = normalizeDuration(procDraft[proc] ?? defDur);
+    const prev = normalizeDuration(savedProc[proc] ?? defDur);
+    procCounts[cur] += 1;
+    if (cur !== defDur) procCustom += 1;
+    if (cur !== prev) procUnsaved += 1;
+  }
+
+  let pracCustom = 0;
+  let pracUnsaved = 0;
+  const pracCounts = { 10: 0, 15: 0, 20: 0 };
+  for (const proc of PRACTICE_REASONS) {
+    const defDur = getSuggestedPracticeDuration(proc);
+    const cur = normalizeDuration(pracDraft[proc] ?? defDur);
+    const prev = normalizeDuration(savedPrac[proc] ?? defDur);
+    pracCounts[cur] += 1;
+    if (cur !== defDur) pracCustom += 1;
+    if (cur !== prev) pracUnsaved += 1;
+  }
+
+  const activeCounts = isPracticeTab ? pracCounts : procCounts;
+  const activeCustom = isPracticeTab ? pracCustom : procCustom;
+  const activeTotal = isPracticeTab ? PRACTICE_REASONS.length : VISIT_REASONS.length;
+  const totalUnsaved = procUnsaved + pracUnsaved;
+  const totalCustom = procCustom + pracCustom;
+
+  const tabsEl = document.getElementById("procTimesTabs");
+  if (tabsEl) {
+    tabsEl.innerHTML = `
+      <button type="button" role="tab" aria-selected="${!isPracticeTab ? "true" : "false"}" class="proc-times-tab ${!isPracticeTab ? "active" : ""}" data-action="proc-times-tab" data-tab="procedure">
+        🩺 Procedure Times (${VISIT_REASONS.length})${procCustom > 0 ? ` · ${procCustom} custom` : ""}
+      </button>
+      <button type="button" role="tab" aria-selected="${isPracticeTab ? "true" : "false"}" class="proc-times-tab practice-tab ${isPracticeTab ? "active" : ""}" data-action="proc-times-tab" data-tab="practice">
+        🎯 Practice Times (${PRACTICE_REASONS.length})${pracCustom > 0 ? ` · ${pracCustom} custom` : ""}
+      </button>
+    `;
+  }
+
+  const searchEl = document.getElementById("procTimesSearch");
+  if (searchEl) {
+    searchEl.placeholder = isPracticeTab
+      ? `Search General Practice + ${VISIT_REASONS.length} practice procedures...`
+      : `Search ${VISIT_REASONS.length} procedures (e.g., Blood Pressure, ECG, Injection, Strep)...`;
+  }
+
+  const bulkLabelEl = document.getElementById("procTimesBulkLabel");
+  if (bulkLabelEl) {
+    bulkLabelEl.textContent = `Set all ${isPracticeTab ? "practice" : "procedures"}:`;
   }
 
   const pillsEl = document.getElementById("procTimesFilterPills");
   if (pillsEl) {
     const f = m.filter || "all";
     pillsEl.innerHTML = `
-      <button type="button" class="proc-filter-pill ${f === "all" ? "active" : ""}" data-action="proc-times-filter" data-filter="all">All (${VISIT_REASONS.length})</button>
-      <button type="button" class="proc-filter-pill ${f === "10" ? "active" : ""}" data-action="proc-times-filter" data-filter="10">10m (${counts[10]})</button>
-      <button type="button" class="proc-filter-pill ${f === "15" ? "active" : ""}" data-action="proc-times-filter" data-filter="15">15m (${counts[15]})</button>
-      <button type="button" class="proc-filter-pill ${f === "20" ? "active" : ""}" data-action="proc-times-filter" data-filter="20">20m (${counts[20]})</button>
-      <button type="button" class="proc-filter-pill ${f === "custom" ? "active" : ""}" data-action="proc-times-filter" data-filter="custom">Custom (${counts.custom})</button>
+      <button type="button" class="proc-filter-pill ${f === "all" ? "active" : ""}" data-action="proc-times-filter" data-filter="all">All (${activeTotal})</button>
+      <button type="button" class="proc-filter-pill ${f === "10" ? "active" : ""}" data-action="proc-times-filter" data-filter="10">10m (${activeCounts[10]})</button>
+      <button type="button" class="proc-filter-pill ${f === "15" ? "active" : ""}" data-action="proc-times-filter" data-filter="15">15m (${activeCounts[15]})</button>
+      <button type="button" class="proc-filter-pill ${f === "20" ? "active" : ""}" data-action="proc-times-filter" data-filter="20">20m (${activeCounts[20]})</button>
+      <button type="button" class="proc-filter-pill ${f === "custom" ? "active" : ""}" data-action="proc-times-filter" data-filter="custom">Custom (${activeCustom})</button>
     `;
   }
 
   const statusEl = document.getElementById("procTimesStatusLabel");
   if (statusEl) {
-    statusEl.style.color = counts.unsaved > 0 ? "var(--mtech-maroon)" : "var(--text-muted)";
+    statusEl.style.color = totalUnsaved > 0 ? "var(--mtech-maroon)" : "var(--text-muted)";
     statusEl.textContent =
-      counts.unsaved > 0
-        ? `${counts.unsaved} unsaved change${counts.unsaved === 1 ? "" : "s"}`
-        : `${counts.custom} customized · All saved`;
+      totalUnsaved > 0
+        ? `${totalUnsaved} unsaved change${totalUnsaved === 1 ? "" : "s"}`
+        : `${totalCustom} customized · All saved`;
+  }
+}
+
+function updateShareLinksModalDom() {
+  const m = state.modal;
+  if (!m || m.type !== "share-links") return;
+  const listEl = document.getElementById("shareLinksList");
+  if (listEl) {
+    listEl.innerHTML = `
+      <div class="info-banner" style="margin:0;">
+        <div>
+          <strong>How Links Work:</strong> Send each instructor their <strong>Private Instructor Link</strong> (no PIN needed; sees only their own classes). Share the <strong>Student Direct Link</strong> or <strong>Class Code</strong> with students for same-day sign-up.
+        </div>
+      </div>
+      ${renderShareLinksCards(state, m)}
+    `;
+  }
+  const pillsEl = document.getElementById("shareLinksCampusPills");
+  if (pillsEl) {
+    const campusFilter = m.campusFilter || "all";
+    const totalInstructors = state.instructors.length;
+    pillsEl.innerHTML = [
+      `<button type="button" class="proc-filter-pill ${campusFilter === "all" ? "active" : ""}" data-action="share-links-campus" data-campus-id="all">All Campuses (${totalInstructors})</button>`,
+      ...state.campuses.map((c) => {
+        const cnt = state.instructors.filter((i) => i.campusId === c.id).length;
+        return `<button type="button" class="proc-filter-pill ${campusFilter === c.id ? "active" : ""}" data-action="share-links-campus" data-campus-id="${c.id}">${c.name} (${cnt})</button>`;
+      }),
+    ].join("");
   }
 }
 
@@ -709,6 +826,8 @@ function applySelectedProcedure(reason, customReason = "") {
   if (reason) {
     state.drawer.durationMinutes = state.drawer.isMeeting
       ? getSuggestedDuration(reason)
+      : state.drawer.bookingType === "practice"
+      ? getPracticeDuration(reason, state.practiceDurations)
       : getProcedureDuration(reason, state.procedureDurations);
   }
   els.intakeDrawer.innerHTML = renderIntakeDrawer(state);
@@ -859,10 +978,59 @@ document.addEventListener("click", async (e) => {
 
     case "open-share-links":
       requireCoordinator(() => {
-        state.modal = { type: "share-links", busyId: "" };
+        state.modal = { type: "share-links", busyId: "", campusFilter: "all", searchQuery: "" };
         renderAll();
       });
       break;
+
+    case "share-links-campus": {
+      if (state.modal?.type !== "share-links") break;
+      state.modal.campusFilter = target.dataset.campusId || "all";
+      updateShareLinksModalDom();
+      break;
+    }
+
+    case "copy-all-share-links": {
+      if (state.modal?.type !== "share-links") break;
+      const origin = window.location.origin;
+      const campusFilter = state.modal.campusFilter || "all";
+      const q = String(state.modal.searchQuery || "").trim().toLowerCase();
+      const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+      const campusesToCopy =
+        campusFilter === "all"
+          ? state.campuses
+          : state.campuses.filter((c) => c.id === campusFilter);
+      const lines = [];
+      for (const campus of campusesToCopy) {
+        const list = state.instructors.filter((inst) => {
+          if (inst.campusId !== campus.id) return false;
+          if (!tokens.length) return true;
+          const hay = [
+            campus.name,
+            inst.name,
+            inst.shiftLabel || "",
+            ...(inst.classes || []).flatMap((c) => [c.label, c.classCode || ""]),
+          ]
+            .join(" ")
+            .toLowerCase();
+          return tokens.every((t) => hay.includes(t));
+        });
+        if (!list.length) continue;
+        lines.push(`=== ${campus.name} Campus ===`);
+        for (const inst of list) {
+          lines.push(`${inst.name}`);
+          lines.push(`  Instructor: ${origin}/?inst=${encodeURIComponent(inst.accessToken || "")}`);
+          for (const cls of inst.classes || []) {
+            lines.push(
+              `  Students (${cls.label} · Code ${cls.classCode || ""}): ${origin}/?class=${encodeURIComponent(cls.studentToken || "")}`
+            );
+          }
+        }
+        lines.push("");
+      }
+      await copyToClipboard(lines.join("\n").trim(), "Shown Links");
+      break;
+    }
 
     case "open-instructor-share":
       if (state.auth.role === "instructor" || state.auth.isCoordinator) {
@@ -1219,10 +1387,16 @@ document.addEventListener("click", async (e) => {
       for (const proc of VISIT_REASONS) {
         draft[proc] = getProcedureDuration(proc, state.procedureDurations);
       }
+      const practiceDraft = {};
+      for (const proc of PRACTICE_REASONS) {
+        practiceDraft[proc] = getPracticeDuration(proc, state.practiceDurations);
+      }
       state.modal = {
         type: "procedure-times",
         instructorId: inst.id,
+        tab: "procedure",
         draft,
+        practiceDraft,
         searchQuery: "",
         filter: "all",
         error: "",
@@ -1230,6 +1404,14 @@ document.addEventListener("click", async (e) => {
       };
       renderAll();
       setTimeout(() => document.getElementById("procTimesSearch")?.focus(), 20);
+      break;
+    }
+
+    case "proc-times-tab": {
+      if (state.modal?.type !== "procedure-times") break;
+      state.modal.tab = target.dataset.tab === "practice" ? "practice" : "procedure";
+      state.modal.filter = "all";
+      updateProcedureTimesModalDom();
       break;
     }
 
@@ -1244,8 +1426,11 @@ document.addEventListener("click", async (e) => {
       if (state.modal?.type !== "procedure-times") break;
       const proc = target.dataset.procedure;
       const dur = normalizeDuration(target.dataset.duration);
-      if (proc && VISIT_REASONS.includes(proc)) {
-        state.modal.draft[proc] = dur;
+      const isPracticeTab = state.modal.tab === "practice";
+      const validList = isPracticeTab ? PRACTICE_REASONS : VISIT_REASONS;
+      const targetDraft = isPracticeTab ? state.modal.practiceDraft : state.modal.draft;
+      if (proc && validList.includes(proc)) {
+        targetDraft[proc] = dur;
         state.modal.error = "";
         updateProcedureTimesModalDom();
       }
@@ -1255,8 +1440,11 @@ document.addEventListener("click", async (e) => {
     case "proc-times-bulk": {
       if (state.modal?.type !== "procedure-times") break;
       const dur = normalizeDuration(target.dataset.duration);
-      for (const proc of VISIT_REASONS) {
-        state.modal.draft[proc] = dur;
+      const isPracticeTab = state.modal.tab === "practice";
+      const validList = isPracticeTab ? PRACTICE_REASONS : VISIT_REASONS;
+      const targetDraft = isPracticeTab ? state.modal.practiceDraft : state.modal.draft;
+      for (const proc of validList) {
+        targetDraft[proc] = dur;
       }
       state.modal.error = "";
       updateProcedureTimesModalDom();
@@ -1265,8 +1453,15 @@ document.addEventListener("click", async (e) => {
 
     case "proc-times-reset": {
       if (state.modal?.type !== "procedure-times") break;
-      for (const proc of VISIT_REASONS) {
-        state.modal.draft[proc] = getSuggestedDuration(proc);
+      const isPracticeTab = state.modal.tab === "practice";
+      if (isPracticeTab) {
+        for (const proc of PRACTICE_REASONS) {
+          state.modal.practiceDraft[proc] = getSuggestedPracticeDuration(proc);
+        }
+      } else {
+        for (const proc of VISIT_REASONS) {
+          state.modal.draft[proc] = getSuggestedDuration(proc);
+        }
       }
       state.modal.error = "";
       updateProcedureTimesModalDom();
@@ -1282,12 +1477,16 @@ document.addEventListener("click", async (e) => {
       try {
         const res = await api.updateInstructorProcedureDurations(instId, {
           durations: state.modal.draft,
+          practiceDurations: state.modal.practiceDraft,
         });
         state.procedureDurations = res.durations || {};
         state.customProcedureDurationCount = Number(res.customCount || 0);
+        state.practiceDurations = res.practiceDurations || {};
+        state.customPracticeDurationCount = Number(res.practiceCustomCount || 0);
         state.modal = null;
+        const totalCustom = state.customProcedureDurationCount + state.customPracticeDurationCount;
         showToast(
-          `Saved procedure times (${state.customProcedureDurationCount} customized · locked for students).`
+          `Saved procedure & practice times (${totalCustom} customized · locked for students).`
         );
         renderAll();
       } catch (err) {
@@ -1332,11 +1531,13 @@ document.addEventListener("input", (e) => {
     coordSearchTimer = setTimeout(() => loadCoordinatorReport({ partial: true }), 220);
   } else if (action === "procedure-search-input" && state.drawer && !state.drawer.isMeeting) {
     const val = e.target.value;
+    const isPractice = state.drawer.bookingType === "practice";
+    const list = isPractice ? PRACTICE_REASONS : VISIT_REASONS;
     state.drawer.reasonQuery = val;
     state.drawer.reasonFiltering = true;
     state.drawer.reasonDropdownOpen = true;
     state.drawer.reasonActiveIndex = val.trim() ? 0 : -1;
-    const exact = VISIT_REASONS.find((p) => p.toLowerCase() === val.trim().toLowerCase());
+    const exact = list.find((p) => p.toLowerCase() === val.trim().toLowerCase());
     state.drawer.visitReason = exact || "";
     const hidden = document.getElementById("intakeVisitReason");
     if (hidden) hidden.value = state.drawer.visitReason;
@@ -1344,6 +1545,9 @@ document.addEventListener("input", (e) => {
   } else if (action === "proc-times-search" && state.modal?.type === "procedure-times") {
     state.modal.searchQuery = e.target.value;
     updateProcedureTimesModalDom();
+  } else if (action === "share-links-search" && state.modal?.type === "share-links") {
+    state.modal.searchQuery = e.target.value;
+    updateShareLinksModalDom();
   }
 });
 
@@ -1427,6 +1631,34 @@ document.addEventListener("change", async (e) => {
     return;
   }
 
+  if (action === "drawer-booking-type-change" && state.drawer && !state.drawer.isMeeting) {
+    syncDrawerFromForm();
+    const nextType = target.value === "practice" ? "practice" : "procedure";
+    state.drawer.bookingType = nextType;
+    state.drawer.error = "";
+    if (nextType === "procedure" && state.drawer.visitReason === GENERAL_PRACTICE_REASON) {
+      state.drawer.visitReason = "";
+      state.drawer.reasonQuery = "";
+      state.drawer.customReason = "";
+    }
+    if (state.drawer.visitReason) {
+      state.drawer.durationMinutes =
+        nextType === "practice"
+          ? getPracticeDuration(state.drawer.visitReason, state.practiceDurations)
+          : getProcedureDuration(state.drawer.visitReason, state.procedureDurations);
+      state.drawer.reasonDropdownOpen = false;
+    } else {
+      state.drawer.reasonDropdownOpen = true;
+      state.drawer.reasonFiltering = false;
+      state.drawer.reasonActiveIndex = -1;
+    }
+    els.intakeDrawer.innerHTML = renderIntakeDrawer(state);
+    if (!state.drawer.visitReason) {
+      setTimeout(() => document.getElementById("intakeProcedureSearch")?.focus(), 15);
+    }
+    return;
+  }
+
   if (action === "drawer-duration-change" && state.drawer) {
     syncDrawerFromForm();
     state.drawer.manualDurationChoice = true;
@@ -1492,17 +1724,28 @@ document.addEventListener("submit", async (e) => {
     if (!cls) return;
     const isMeeting = Boolean(state.drawer.isMeeting);
     const isExtra = isMeeting ? false : Boolean(state.drawer.isExtra);
+    const bookingType = isMeeting ? "" : String(fd.get("bookingType") || state.drawer.bookingType || "").trim();
+    if (!isMeeting && bookingType !== "procedure" && bookingType !== "practice") {
+      syncDrawerFromForm();
+      state.drawer.error = "Please select whether this sign-up is for a Procedure or Practice.";
+      els.intakeDrawer.innerHTML = renderIntakeDrawer(state);
+      return;
+    }
+    const isPractice = !isMeeting && bookingType === "practice";
+    const validList = isPractice ? PRACTICE_REASONS : VISIT_REASONS;
     let resolvedReason = String(fd.get("visitReason") || "").trim();
     let resolvedCustom = String(fd.get("customReason") || "").trim();
     if (!isMeeting && !resolvedReason && state.drawer.reasonQuery) {
-      const exact = VISIT_REASONS.find(
+      const exact = validList.find(
         (p) => p.toLowerCase() === state.drawer.reasonQuery.trim().toLowerCase()
       );
       if (exact) resolvedReason = exact;
     }
     if (!isMeeting && !resolvedReason) {
       syncDrawerFromForm();
-      state.drawer.error = "Please search and select a lab skill / procedure from the list.";
+      state.drawer.error = isPractice
+        ? "Please select General Practice or a procedure to practice from the list."
+        : "Please search and select a lab skill / procedure from the list.";
       state.drawer.reasonDropdownOpen = true;
       els.intakeDrawer.innerHTML = renderIntakeDrawer(state);
       setTimeout(() => document.getElementById("intakeProcedureSearch")?.focus(), 20);
@@ -1513,11 +1756,14 @@ document.addEventListener("submit", async (e) => {
       date: state.today,
       isExtra,
       isMeeting,
+      isPractice,
       timeSlot: isExtra ? "EXTRA" : String(fd.get("timeSlot") || "").trim(),
       durationMinutes: isMeeting
         ? Number(fd.get("durationMinutes")) === 20
           ? 20
           : 10
+        : isPractice
+        ? getPracticeDuration(resolvedReason, state.practiceDurations)
         : getProcedureDuration(resolvedReason, state.procedureDurations),
       studentName: String(fd.get("studentName") || "").trim(),
       visitReason: resolvedReason,

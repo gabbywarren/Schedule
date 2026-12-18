@@ -4,7 +4,9 @@
  */
 
 import {
+  GENERAL_PRACTICE_REASON,
   VISIT_REASONS,
+  PRACTICE_REASONS,
   MEETING_TOPICS,
   MEETING_STATION,
   STATIONS,
@@ -15,6 +17,8 @@ import {
   normalizeDuration,
   getSuggestedDuration,
   getProcedureDuration,
+  getSuggestedPracticeDuration,
+  getPracticeDuration,
 } from "./config.js";
 import {
   escapeHtml,
@@ -36,14 +40,23 @@ function getDayBlocks(state, date = state.selectedDate) {
   return state.blockedTimes.filter((bt) => bt.date === date);
 }
 
-export function filterProcedures(query) {
+function formatBookingReasonText(b) {
+  const base = b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
+  if (b.isPractice && !b.isMeeting) {
+    return b.visitReason === GENERAL_PRACTICE_REASON ? GENERAL_PRACTICE_REASON : `Practice: ${base}`;
+  }
+  return base;
+}
+
+export function filterProcedures(query, isPractice = false) {
+  const source = isPractice ? PRACTICE_REASONS : VISIT_REASONS;
   const tokens = String(query || "")
     .trim()
     .toLowerCase()
     .split(/\s+/)
     .filter(Boolean);
-  if (!tokens.length) return VISIT_REASONS;
-  return VISIT_REASONS.filter((proc) => {
+  if (!tokens.length) return source;
+  return source.filter((proc) => {
     const lower = proc.toLowerCase();
     return tokens.every((t) => lower.includes(t));
   });
@@ -54,32 +67,42 @@ export function renderProcedureDropdownItems(
   selectedReason,
   filtering = false,
   activeIndex = -1,
-  procedureDurations = null
+  durationMap = null,
+  isPractice = false
 ) {
+  const source = isPractice ? PRACTICE_REASONS : VISIT_REASONS;
   const trimmed = String(query || "").trim();
   const effectiveQuery = filtering ? trimmed : "";
-  const matches = filterProcedures(effectiveQuery);
+  const matches = filterProcedures(effectiveQuery, isPractice);
   const countLabel = effectiveQuery
-    ? `${matches.length} matching procedure${matches.length === 1 ? "" : "s"}`
+    ? `${matches.length} matching ${isPractice ? "practice option" : "procedure"}${matches.length === 1 ? "" : "s"}`
+    : isPractice
+    ? `General Practice + ${VISIT_REASONS.length} practice procedures · Type to search or scroll`
     : `All ${VISIT_REASONS.length} procedures · Type to search or scroll`;
 
   const optionHtml = matches
     .map((proc, idx) => {
-      const assignedDur = getProcedureDuration(proc, procedureDurations);
+      const assignedDur = isPractice
+        ? getPracticeDuration(proc, durationMap)
+        : getProcedureDuration(proc, durationMap);
       const isSelected = proc === selectedReason;
       const isActive = idx === activeIndex;
+      const isGeneralPractice = isPractice && proc === GENERAL_PRACTICE_REASON;
       return `
         <button
           type="button"
-          class="procedure-option ${isSelected ? "selected" : ""} ${isActive ? "active" : ""}"
+          class="procedure-option ${isGeneralPractice ? "procedure-option-general" : ""} ${isSelected ? "selected" : ""} ${isActive ? "active" : ""}"
           role="option"
           aria-selected="${isSelected ? "true" : "false"}"
           data-action="select-procedure"
           data-value="${escapeHtml(proc)}"
           data-index="${idx}"
         >
-          <span class="procedure-option-name">${escapeHtml(proc)}</span>
+          <span class="procedure-option-name">
+            ${isGeneralPractice ? `🎯 <strong>${escapeHtml(proc)}</strong>` : escapeHtml(proc)}
+          </span>
           <span class="procedure-option-meta">
+            ${isGeneralPractice ? `<span class="procedure-practice-tag general">Open Practice</span>` : isPractice ? `<span class="procedure-practice-tag">Practice</span>` : ""}
             <span class="procedure-dur-chip dur-${assignedDur}">${assignedDur}m</span>
             ${isSelected ? `<span class="procedure-check">✓</span>` : ""}
           </span>
@@ -89,7 +112,7 @@ export function renderProcedureDropdownItems(
     .join("");
 
   const exactMatch = trimmed
-    ? VISIT_REASONS.some((p) => p.toLowerCase() === trimmed.toLowerCase())
+    ? source.some((p) => p.toLowerCase() === trimmed.toLowerCase())
     : true;
   const customFallbackHtml =
     effectiveQuery && !exactMatch
@@ -102,7 +125,7 @@ export function renderProcedureDropdownItems(
           data-custom="${escapeHtml(trimmed)}"
           data-index="${matches.length}"
         >
-          <span class="procedure-option-name">+ Use "<strong>${escapeHtml(trimmed)}</strong>" under Other</span>
+          <span class="procedure-option-name">+ Use "<strong>${escapeHtml(trimmed)}</strong>" under Other${isPractice ? " (Practice)" : ""}</span>
           <span class="procedure-option-meta"><span class="procedure-dur-chip">Custom</span></span>
         </button>
       `
@@ -110,7 +133,7 @@ export function renderProcedureDropdownItems(
 
   const emptyNote =
     matches.length === 0
-      ? `<div class="procedure-empty-hint">No listed procedure matches "${escapeHtml(trimmed)}".</div>`
+      ? `<div class="procedure-empty-hint">No listed ${isPractice ? "practice option" : "procedure"} matches "${escapeHtml(trimmed)}".</div>`
       : "";
 
   return `
@@ -136,7 +159,11 @@ export function renderIntakeDrawer(state) {
 
   const isMeeting = Boolean(d.isMeeting);
   const isExtra = isMeeting ? false : Boolean(d.isExtra);
+  const bookingType = isMeeting ? "" : d.bookingType === "practice" ? "practice" : d.bookingType === "procedure" ? "procedure" : "";
+  const isPractice = !isMeeting && bookingType === "practice";
   const procDurations = state.procedureDurations || {};
+  const pracDurations = state.practiceDurations || {};
+  const activeDurationMap = isPractice ? pracDurations : procDurations;
   const meetingSlots = generateClassSlots(cls);
   const labStartTimes = generateStartTimes(cls, 5);
   const selectedSlot = isExtra
@@ -194,13 +221,15 @@ export function renderIntakeDrawer(state) {
     return { ok: true, reason: "", takenStations, minOpen };
   }
 
-  // Strictly lock lab procedure duration to instructor's setting; meetings remain 10 or 20 min
+  // Strictly lock lab procedure/practice duration to instructor's setting; meetings remain 10 or 20 min
   let durationMinutes = isMeeting
     ? Number(d.durationMinutes) === 20
       ? 20
       : 10
-    : d.visitReason
-    ? getProcedureDuration(d.visitReason, procDurations)
+    : d.visitReason && bookingType
+    ? isPractice
+      ? getPracticeDuration(d.visitReason, pracDurations)
+      : getProcedureDuration(d.visitReason, procDurations)
     : 10;
 
   let canBook20 = true;
@@ -285,8 +314,8 @@ export function renderIntakeDrawer(state) {
       : `✓ Join Extras Queue (${durationMinutes} min)`
     : isEditing
     ? "✓ Save Reschedule"
-    : d.visitReason
-    ? `✓ Confirm (${durationMinutes} min)`
+    : d.visitReason && bookingType
+    ? `✓ Confirm ${isPractice ? "Practice" : "Procedure"} (${durationMinutes} min)`
     : "✓ Confirm Appointment";
 
   return `
@@ -305,7 +334,7 @@ export function renderIntakeDrawer(state) {
         <div class="ehr-card-header">
           <div class="ehr-card-title-group">
             <span class="sec-num-badge">01</span>
-            <span class="ehr-card-title">${isMeeting ? "Student &amp; 1-on-1 Meeting Topic" : "Student &amp; Lab Procedure"}</span>
+            <span class="ehr-card-title">${isMeeting ? "Student &amp; 1-on-1 Meeting Topic" : "Student, Sign-Up Type &amp; Skill"}</span>
           </div>
           <span style="font-size:11.5px;color:#dc2626;font-weight:700;">* Required fields</span>
         </div>
@@ -346,13 +375,54 @@ export function renderIntakeDrawer(state) {
               isMeeting
                 ? `<span class="form-help">1 active instructor meeting per student (does not block your lab procedure slot).</span>`
                 : !isExtra
-                ? `<span class="form-help">1 active procedure per student — first procedure must be Completed before booking another or joining Extras.</span>`
-                : `<span class="form-help">Enter the same full name used on your completed first procedure.</span>`
+                ? `<span class="form-help">1 active slot per student (Procedure or Practice) — must be marked Completed before booking another or joining Extras.</span>`
+                : `<span class="form-help">Enter the same full name used on your completed first slot.</span>`
             }
           </div>
 
+          ${
+            !isMeeting
+              ? `
+            <div class="form-field">
+              <label class="form-label">Is this for Practice or a Procedure? <span class="req-star">*</span></label>
+              <div class="booking-type-grid" role="radiogroup" aria-label="Sign-Up Type">
+                <label class="booking-type-option ${bookingType === "procedure" ? "selected procedure" : ""}">
+                  <input
+                    type="radio"
+                    name="bookingType"
+                    value="procedure"
+                    ${bookingType === "procedure" ? "checked" : ""}
+                    data-action="drawer-booking-type-change"
+                  />
+                  <span class="booking-type-title">🩺 Procedure</span>
+                  <span class="booking-type-sub">Official procedure / skills check-off</span>
+                </label>
+                <label class="booking-type-option ${bookingType === "practice" ? "selected practice" : ""}">
+                  <input
+                    type="radio"
+                    name="bookingType"
+                    value="practice"
+                    ${bookingType === "practice" ? "checked" : ""}
+                    data-action="drawer-booking-type-change"
+                  />
+                  <span class="booking-type-title">🎯 Practice</span>
+                  <span class="booking-type-sub">General Practice or practice any procedure</span>
+                </label>
+              </div>
+              ${
+                !bookingType
+                  ? `<span class="form-help" style="color:var(--mtech-maroon);font-weight:600;">Select Procedure or Practice above to choose a skill and view the assigned time.</span>`
+                  : ""
+              }
+            </div>
+          `
+              : ""
+          }
+
           <div class="form-field">
-            <label class="form-label" for="${isMeeting ? "intakeVisitReason" : "intakeProcedureSearch"}">${isMeeting ? "Meeting Topic" : "Lab Skill / Procedure"} <span class="req-star">*</span></label>
+            <label class="form-label" for="${isMeeting ? "intakeVisitReason" : "intakeProcedureSearch"}">${
+              isMeeting ? "Meeting Topic" : isPractice ? "Practice Selection (General Practice or Procedure)" : "Lab Skill / Procedure"
+            } <span class="req-star">*</span></label>
             ${
               isMeeting
                 ? `
@@ -371,7 +441,7 @@ export function renderIntakeDrawer(state) {
               </select>
             `
                 : `
-              <div class="procedure-combobox ${d.reasonDropdownOpen ? "open" : ""}" id="procedureCombobox">
+              <div class="procedure-combobox ${d.reasonDropdownOpen && bookingType ? "open" : ""} ${!bookingType ? "disabled" : ""}" id="procedureCombobox">
                 <input type="hidden" id="intakeVisitReason" name="visitReason" value="${escapeHtml(d.visitReason || "")}" />
                 <div class="procedure-input-wrap">
                   <span class="procedure-search-icon" aria-hidden="true">🔍</span>
@@ -381,30 +451,46 @@ export function renderIntakeDrawer(state) {
                     class="form-input procedure-search-input ${d.visitReason ? "has-selection" : ""}"
                     autocomplete="off"
                     role="combobox"
-                    aria-expanded="${d.reasonDropdownOpen ? "true" : "false"}"
+                    aria-expanded="${d.reasonDropdownOpen && bookingType ? "true" : "false"}"
                     aria-controls="procedureDropdown"
                     aria-autocomplete="list"
-                    placeholder="Search or select a procedure (e.g., Blood Pressure, ECG, Butterfly)..."
+                    ${!bookingType ? "disabled" : ""}
+                    placeholder="${
+                      !bookingType
+                        ? "Select Procedure or Practice above first..."
+                        : isPractice
+                        ? "Search General Practice or any procedure (e.g., General Practice, Blood Pressure, ECG)..."
+                        : "Search or select a procedure (e.g., Blood Pressure, ECG, Butterfly)..."
+                    }"
                     value="${escapeHtml(d.reasonFiltering ? (d.reasonQuery || "") : (d.visitReason || d.reasonQuery || ""))}"
                     data-action="procedure-search-input"
                   />
-                  <button type="button" id="procedureClearBtn" class="procedure-clear-btn ${d.visitReason || d.reasonQuery ? "" : "hidden"}" data-action="clear-procedure-search" title="Clear selection" aria-label="Clear procedure">✕</button>
-                  <button type="button" class="procedure-toggle-btn" data-action="toggle-procedure-dropdown" title="Browse all procedures" aria-label="Toggle procedure list">▾</button>
+                  <button type="button" id="procedureClearBtn" class="procedure-clear-btn ${bookingType && (d.visitReason || d.reasonQuery) ? "" : "hidden"}" data-action="clear-procedure-search" title="Clear selection" aria-label="Clear selection">✕</button>
+                  <button type="button" class="procedure-toggle-btn" data-action="toggle-procedure-dropdown" ${!bookingType ? "disabled" : ""} title="Browse all options" aria-label="Toggle list">▾</button>
                 </div>
-                <div id="procedureDropdown" class="procedure-dropdown ${d.reasonDropdownOpen ? "" : "hidden"}">
-                  ${renderProcedureDropdownItems(
-                    d.reasonFiltering ? (d.reasonQuery || "") : "",
-                    d.visitReason || "",
-                    Boolean(d.reasonFiltering),
-                    typeof d.reasonActiveIndex === "number" ? d.reasonActiveIndex : -1,
-                    procDurations
-                  )}
+                <div id="procedureDropdown" class="procedure-dropdown ${d.reasonDropdownOpen && bookingType ? "" : "hidden"}">
+                  ${
+                    bookingType
+                      ? renderProcedureDropdownItems(
+                          d.reasonFiltering ? (d.reasonQuery || "") : "",
+                          d.visitReason || "",
+                          Boolean(d.reasonFiltering),
+                          typeof d.reasonActiveIndex === "number" ? d.reasonActiveIndex : -1,
+                          activeDurationMap,
+                          isPractice
+                        )
+                      : ""
+                  }
                 </div>
               </div>
               <span class="form-help">
                 ${
-                  d.visitReason
-                    ? `Selected: <strong>${escapeHtml(d.visitReason)}</strong> · Assigned time is set by ${escapeHtml(inst.name)}.`
+                  !bookingType
+                    ? `Choose <strong>Procedure</strong> or <strong>Practice</strong> above first.`
+                    : d.visitReason
+                    ? `Selected: <strong>${isPractice && d.visitReason !== GENERAL_PRACTICE_REASON ? `Practice — ${escapeHtml(d.visitReason)}` : escapeHtml(d.visitReason)}</strong> · Assigned ${isPractice ? "practice" : "procedure"} time is set by ${escapeHtml(inst.name)}.`
+                    : isPractice
+                    ? `Choose <strong>General Practice</strong> or search any of the ${VISIT_REASONS.length} procedures to practice.`
                     : `Type any keyword (e.g., <em>strep</em>, <em>temp</em>, <em>inject</em>, <em>bandage</em>) or click to browse all ${VISIT_REASONS.length} procedures.`
                 }
               </span>
@@ -478,19 +564,23 @@ export function renderIntakeDrawer(state) {
             `
                 : `
               <input type="hidden" name="durationMinutes" value="${durationMinutes}" />
-              <div class="locked-duration-box ${d.visitReason ? "locked" : "pending"}">
+              <div class="locked-duration-box ${d.visitReason && bookingType ? (isPractice ? "locked practice" : "locked") : "pending"}">
                 ${
-                  d.visitReason
+                  d.visitReason && bookingType
                     ? `
                   <div class="locked-duration-main">
                     <span class="locked-dur-pill dur-${durationMinutes}">🔒 ${durationMinutes} Minutes</span>
-                    <span class="locked-dur-desc">Assigned for <strong>${escapeHtml(d.visitReason)}</strong></span>
+                    <span class="locked-dur-desc">Assigned for <strong>${
+                      isPractice && d.visitReason !== GENERAL_PRACTICE_REASON
+                        ? `Practice: ${escapeHtml(d.visitReason)}`
+                        : escapeHtml(d.visitReason)
+                    }</strong></span>
                   </div>
-                  <div class="locked-dur-sub">Set by ${escapeHtml(inst.name)} · Duration is locked for this procedure</div>
+                  <div class="locked-dur-sub">Set by ${escapeHtml(inst.name)} · ${isPractice ? "Practice time" : "Duration"} is locked for this selection</div>
                 `
                     : `
                   <div class="locked-duration-main">
-                    <span class="locked-dur-pill pending">⏱ Select a procedure above</span>
+                    <span class="locked-dur-pill pending">⏱ ${!bookingType ? "Select Procedure or Practice above" : `Select a ${isPractice ? "practice option" : "procedure"} above`}</span>
                     <span class="locked-dur-desc">Assigned time (10, 15, or 20 min) appears automatically</span>
                   </div>
                 `
@@ -601,14 +691,18 @@ export function renderIntakeDrawer(state) {
 }
 
 export function renderProcedureTimesList(m) {
+  const isPracticeTab = m.tab === "practice";
+  const source = isPracticeTab ? PRACTICE_REASONS : VISIT_REASONS;
   const query = String(m.searchQuery || "").trim().toLowerCase();
   const tokens = query ? query.split(/\s+/).filter(Boolean) : [];
   const filter = m.filter || "all";
-  const draft = m.draft || {};
+  const draft = isPracticeTab ? m.practiceDraft || {} : m.draft || {};
+  const getDef = isPracticeTab ? getSuggestedPracticeDuration : getSuggestedDuration;
 
-  const filtered = VISIT_REASONS.filter((proc) => {
-    const dur = normalizeDuration(draft[proc] ?? getSuggestedDuration(proc));
-    const isCustom = dur !== getSuggestedDuration(proc);
+  const filtered = source.filter((proc) => {
+    const defDur = getDef(proc);
+    const dur = normalizeDuration(draft[proc] ?? defDur);
+    const isCustom = dur !== defDur;
     if (filter === "10" && dur !== 10) return false;
     if (filter === "15" && dur !== 15) return false;
     if (filter === "20" && dur !== 20) return false;
@@ -621,21 +715,23 @@ export function renderProcedureTimesList(m) {
   });
 
   if (filtered.length === 0) {
-    return `<div class="procedure-empty-hint" style="padding:24px;">No procedures match this filter.</div>`;
+    return `<div class="procedure-empty-hint" style="padding:24px;">No ${isPracticeTab ? "practice options" : "procedures"} match this filter.</div>`;
   }
 
   return filtered
     .map((proc) => {
-      const defDur = getSuggestedDuration(proc);
+      const defDur = getDef(proc);
       const dur = normalizeDuration(draft[proc] ?? defDur);
       const isCustom = dur !== defDur;
+      const isGeneralPractice = isPracticeTab && proc === GENERAL_PRACTICE_REASON;
       return `
-        <div class="proc-time-row ${isCustom ? "is-custom" : ""}">
+        <div class="proc-time-row ${isCustom ? "is-custom" : ""} ${isGeneralPractice ? "is-general-practice" : ""}">
           <div class="proc-time-name-col">
-            <span class="proc-time-name">${escapeHtml(proc)}</span>
+            <span class="proc-time-name">${isGeneralPractice ? `🎯 ${escapeHtml(proc)}` : escapeHtml(proc)}</span>
+            ${isGeneralPractice ? `<span class="procedure-practice-tag general">General Sign-Up</span>` : ""}
             ${isCustom ? `<span class="proc-custom-pill">Custom (default ${defDur}m)</span>` : ""}
           </div>
-          <div class="proc-seg-group" role="group" aria-label="Duration for ${escapeHtml(proc)}">
+          <div class="proc-seg-group" role="group" aria-label="${isPracticeTab ? "Practice duration" : "Duration"} for ${escapeHtml(proc)}">
             ${ALLOWED_DURATIONS.map(
               (opt) => `
                 <button
@@ -655,27 +751,152 @@ export function renderProcedureTimesList(m) {
     .join("");
 }
 
+export function renderShareLinksCards(state, m) {
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const campusFilter = m.campusFilter || "all";
+  const q = String(m.searchQuery || "").trim().toLowerCase();
+  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+
+  const campusesToShow =
+    campusFilter === "all"
+      ? state.campuses
+      : state.campuses.filter((c) => c.id === campusFilter);
+
+  const cards = [];
+  campusesToShow.forEach((campus, idx) => {
+    const list = state.instructors.filter((inst) => {
+      if (inst.campusId !== campus.id) return false;
+      if (tokens.length === 0) return true;
+      const haystack = [
+        campus.name,
+        inst.name,
+        inst.shiftLabel || "",
+        ...(inst.classes || []).flatMap((c) => [c.label, c.classCode || ""]),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return tokens.every((t) => haystack.includes(t));
+    });
+    if (list.length === 0) return;
+
+    const instHtml = list
+      .map((inst) => {
+        const instUrl = `${origin}/?inst=${encodeURIComponent(inst.accessToken || "")}`;
+        const classRows = (inst.classes || [])
+          .map((cls) => {
+            const studentUrl = `${origin}/?class=${encodeURIComponent(cls.studentToken || "")}`;
+            const busy = m.busyId === cls.id;
+            return `
+              <div class="share-class-row">
+                <div class="share-class-top">
+                  <span style="font-size:12px;font-weight:700;color:var(--text-primary);">Student Sign-Up · <span class="tabular">${escapeHtml(cls.label)}</span></span>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span style="font-size:11px;color:var(--text-muted);font-weight:600;">Class Code:</span>
+                    <span class="campus-badge tabular" style="font-size:12px;letter-spacing:0.05em;">${escapeHtml(cls.classCode || "")}</span>
+                    <button type="button" class="btn btn-white btn-sm" data-action="copy-text" data-copy-value="${escapeHtml(cls.classCode || "")}" data-copy-label="Class Code">Copy Code</button>
+                  </div>
+                </div>
+                <div class="share-link-row">
+                  <input type="text" class="link-input-readonly" readonly value="${escapeHtml(studentUrl)}" aria-label="Student direct link" />
+                  <button type="button" class="btn btn-white btn-sm" data-action="copy-text" data-copy-value="${escapeHtml(studentUrl)}" data-copy-label="Student Link">Copy Link</button>
+                  <button type="button" class="btn btn-danger-outline btn-sm" data-action="regenerate-token" data-token-type="class" data-target-id="${escapeHtml(cls.id)}" ${busy ? "disabled" : ""}>
+                    ${busy ? "..." : "↻ New Code"}
+                  </button>
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+
+        const instBusy = m.busyId === inst.id;
+        return `
+          <div class="share-link-block">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:13.5px;color:var(--mtech-maroon);">${escapeHtml(inst.name)}</strong>
+              <span class="shift-badge">${escapeHtml(inst.shiftLabel)} · ${inst.classes.length} ${inst.classes.length === 1 ? "Class" : "Classes"}</span>
+            </div>
+            <div>
+              <div style="font-size:11.5px;font-weight:700;color:var(--text-secondary);margin-bottom:3px;">🔐 Private Instructor Link (No PIN required — scoped strictly to this instructor):</div>
+              <div class="share-link-row">
+                <input type="text" class="link-input-readonly" readonly value="${escapeHtml(instUrl)}" aria-label="Private instructor link" />
+                <button type="button" class="btn btn-purple btn-sm" data-action="copy-text" data-copy-value="${escapeHtml(instUrl)}" data-copy-label="Instructor Link">Copy Instructor Link</button>
+                <button type="button" class="btn btn-danger-outline btn-sm" data-action="regenerate-token" data-token-type="instructor" data-target-id="${escapeHtml(inst.id)}" ${instBusy ? "disabled" : ""}>
+                  ${instBusy ? "..." : "↻ Regenerate"}
+                </button>
+              </div>
+            </div>
+            ${classRows}
+          </div>
+        `;
+      })
+      .join("");
+
+    cards.push(`
+      <div class="ehr-card">
+        <div class="ehr-card-header ${idx % 2 === 1 ? "purple" : ""}">
+          <div class="ehr-card-title-group">
+            <span class="sec-num-badge">${String(idx + 1).padStart(2, "0")}</span>
+            <span class="ehr-card-title">${escapeHtml(campus.name)} Campus</span>
+          </div>
+          <span style="font-size:11.5px;color:var(--text-muted);">${list.length} Instructor${list.length === 1 ? "" : "s"}</span>
+        </div>
+        <div class="ehr-card-body">${instHtml}</div>
+      </div>
+    `);
+  });
+
+  if (cards.length === 0) {
+    return `<div class="procedure-empty-hint" style="padding:28px;">No instructors or class codes match "${escapeHtml(m.searchQuery || "")}".</div>`;
+  }
+  return cards.join("");
+}
+
 /* ---------------- 7. Centered Modals ---------------- */
 
 export function renderModal(state) {
   const m = state.modal;
   if (!m) return { html: "", sizeClass: "" };
 
-  // 0. Customize Instructor Procedure Times (10, 15, or 20 min — strictly locked for students)
+  // 0. Customize Instructor Procedure & Practice Times (10, 15, or 20 min — strictly locked for students)
   if (m.type === "procedure-times") {
     const inst = getSelectedInstructor(state);
     const campus = getSelectedCampus(state);
-    const draft = m.draft || {};
-    const saved = state.procedureDurations || {};
-    const counts = { 10: 0, 15: 0, 20: 0, custom: 0, unsaved: 0 };
+    const activeTab = m.tab === "practice" ? "practice" : "procedure";
+    const isPracticeTab = activeTab === "practice";
+    const procDraft = m.draft || {};
+    const pracDraft = m.practiceDraft || {};
+    const savedProc = state.procedureDurations || {};
+    const savedPrac = state.practiceDurations || {};
+
+    let procCustom = 0;
+    let procUnsaved = 0;
+    const procCounts = { 10: 0, 15: 0, 20: 0 };
     for (const proc of VISIT_REASONS) {
       const defDur = getSuggestedDuration(proc);
-      const cur = normalizeDuration(draft[proc] ?? defDur);
-      const prev = normalizeDuration(saved[proc] ?? defDur);
-      counts[cur] += 1;
-      if (cur !== defDur) counts.custom += 1;
-      if (cur !== prev) counts.unsaved += 1;
+      const cur = normalizeDuration(procDraft[proc] ?? defDur);
+      const prev = normalizeDuration(savedProc[proc] ?? defDur);
+      procCounts[cur] += 1;
+      if (cur !== defDur) procCustom += 1;
+      if (cur !== prev) procUnsaved += 1;
     }
+
+    let pracCustom = 0;
+    let pracUnsaved = 0;
+    const pracCounts = { 10: 0, 15: 0, 20: 0 };
+    for (const proc of PRACTICE_REASONS) {
+      const defDur = getSuggestedPracticeDuration(proc);
+      const cur = normalizeDuration(pracDraft[proc] ?? defDur);
+      const prev = normalizeDuration(savedPrac[proc] ?? defDur);
+      pracCounts[cur] += 1;
+      if (cur !== defDur) pracCustom += 1;
+      if (cur !== prev) pracUnsaved += 1;
+    }
+
+    const activeCounts = isPracticeTab ? pracCounts : procCounts;
+    const activeCustom = isPracticeTab ? pracCustom : procCustom;
+    const activeTotal = isPracticeTab ? PRACTICE_REASONS.length : VISIT_REASONS.length;
+    const totalUnsaved = procUnsaved + pracUnsaved;
+    const totalCustom = procCustom + pracCustom;
     const filter = m.filter || "all";
 
     return {
@@ -683,8 +904,8 @@ export function renderModal(state) {
       html: `
         <div class="drawer-header">
           <div>
-            <h2>⏱ Customize Procedure Times — ${escapeHtml(inst?.name || "Instructor")}</h2>
-            <div class="drawer-header-sub">${escapeHtml(campus?.name || "")} Campus · Choose 10, 15, or 20 min per procedure (strictly locked for students)</div>
+            <h2>⏱ Customize Procedure &amp; Practice Times — ${escapeHtml(inst?.name || "Instructor")}</h2>
+            <div class="drawer-header-sub">${escapeHtml(campus?.name || "")} Campus · Choose 10, 15, or 20 min for Procedures and Practice (strictly locked for students)</div>
           </div>
           <button type="button" class="close-icon-btn" data-action="close-modal">✕</button>
         </div>
@@ -692,8 +913,17 @@ export function renderModal(state) {
           ${m.error ? `<div class="form-error">${escapeHtml(m.error)}</div>` : ""}
           <div class="info-banner" style="margin:0;">
             <div>
-              <strong>Applies only to ${escapeHtml(inst?.name || "your")}'s schedule:</strong> Students cannot override these times when booking. Select <strong>10m</strong>, <strong>15m</strong>, or <strong>20m</strong> for any procedure below, then click <strong>Save Procedure Times</strong>.
+              <strong>Applies only to ${escapeHtml(inst?.name || "your")}'s schedule:</strong> Set separate <strong>Procedure</strong> times and <strong>Practice</strong> times (including <strong>General Practice</strong> and every procedure). Students cannot override these times when signing up.
             </div>
+          </div>
+
+          <div class="proc-times-tabs" id="procTimesTabs" role="tablist">
+            <button type="button" role="tab" aria-selected="${!isPracticeTab ? "true" : "false"}" class="proc-times-tab ${!isPracticeTab ? "active" : ""}" data-action="proc-times-tab" data-tab="procedure">
+              🩺 Procedure Times (${VISIT_REASONS.length})${procCustom > 0 ? ` · ${procCustom} custom` : ""}
+            </button>
+            <button type="button" role="tab" aria-selected="${isPracticeTab ? "true" : "false"}" class="proc-times-tab practice-tab ${isPracticeTab ? "active" : ""}" data-action="proc-times-tab" data-tab="practice">
+              🎯 Practice Times (${PRACTICE_REASONS.length})${pracCustom > 0 ? ` · ${pracCustom} custom` : ""}
+            </button>
           </div>
 
           <div class="proc-times-toolbar">
@@ -703,7 +933,11 @@ export function renderModal(state) {
                 id="procTimesSearch"
                 type="search"
                 class="form-input procedure-search-input"
-                placeholder="Search ${VISIT_REASONS.length} procedures (e.g., Blood Pressure, ECG, Injection, Strep)..."
+                placeholder="${
+                  isPracticeTab
+                    ? `Search General Practice + ${VISIT_REASONS.length} practice procedures...`
+                    : `Search ${VISIT_REASONS.length} procedures (e.g., Blood Pressure, ECG, Injection, Strep)...`
+                }"
                 autocomplete="off"
                 value="${escapeHtml(m.searchQuery || "")}"
                 data-action="proc-times-search"
@@ -711,14 +945,14 @@ export function renderModal(state) {
             </div>
             <div class="proc-times-bulk-row">
               <div class="proc-filter-pills" id="procTimesFilterPills">
-                <button type="button" class="proc-filter-pill ${filter === "all" ? "active" : ""}" data-action="proc-times-filter" data-filter="all">All (${VISIT_REASONS.length})</button>
-                <button type="button" class="proc-filter-pill ${filter === "10" ? "active" : ""}" data-action="proc-times-filter" data-filter="10">10m (${counts[10]})</button>
-                <button type="button" class="proc-filter-pill ${filter === "15" ? "active" : ""}" data-action="proc-times-filter" data-filter="15">15m (${counts[15]})</button>
-                <button type="button" class="proc-filter-pill ${filter === "20" ? "active" : ""}" data-action="proc-times-filter" data-filter="20">20m (${counts[20]})</button>
-                <button type="button" class="proc-filter-pill ${filter === "custom" ? "active" : ""}" data-action="proc-times-filter" data-filter="custom">Custom (${counts.custom})</button>
+                <button type="button" class="proc-filter-pill ${filter === "all" ? "active" : ""}" data-action="proc-times-filter" data-filter="all">All (${activeTotal})</button>
+                <button type="button" class="proc-filter-pill ${filter === "10" ? "active" : ""}" data-action="proc-times-filter" data-filter="10">10m (${activeCounts[10]})</button>
+                <button type="button" class="proc-filter-pill ${filter === "15" ? "active" : ""}" data-action="proc-times-filter" data-filter="15">15m (${activeCounts[15]})</button>
+                <button type="button" class="proc-filter-pill ${filter === "20" ? "active" : ""}" data-action="proc-times-filter" data-filter="20">20m (${activeCounts[20]})</button>
+                <button type="button" class="proc-filter-pill ${filter === "custom" ? "active" : ""}" data-action="proc-times-filter" data-filter="custom">Custom (${activeCustom})</button>
               </div>
               <div class="proc-bulk-actions">
-                <span style="font-size:11px;font-weight:700;color:var(--text-muted);">Set all:</span>
+                <span id="procTimesBulkLabel" style="font-size:11px;font-weight:700;color:var(--text-muted);">Set all ${isPracticeTab ? "practice" : "procedures"}:</span>
                 <button type="button" class="btn btn-white btn-sm" data-action="proc-times-bulk" data-duration="10">10m</button>
                 <button type="button" class="btn btn-white btn-sm" data-action="proc-times-bulk" data-duration="15">15m</button>
                 <button type="button" class="btn btn-white btn-sm" data-action="proc-times-bulk" data-duration="20">20m</button>
@@ -731,14 +965,14 @@ export function renderModal(state) {
             ${renderProcedureTimesList(m)}
           </div>
         </div>
-        <div class="modal-footer" style="justify-content:space-between;align-items:center;">
-          <span id="procTimesStatusLabel" style="font-size:12px;font-weight:600;color:${counts.unsaved > 0 ? "var(--mtech-maroon)" : "var(--text-muted)"};">
-            ${counts.unsaved > 0 ? `${counts.unsaved} unsaved change${counts.unsaved === 1 ? "" : "s"}` : `${counts.custom} customized · All saved`}
+        <div class="drawer-footer" style="justify-content:space-between;align-items:center;">
+          <span id="procTimesStatusLabel" style="font-size:12px;font-weight:600;color:${totalUnsaved > 0 ? "var(--mtech-maroon)" : "var(--text-muted)"};">
+            ${totalUnsaved > 0 ? `${totalUnsaved} unsaved change${totalUnsaved === 1 ? "" : "s"}` : `${totalCustom} customized · All saved`}
           </span>
           <div style="display:flex;gap:8px;">
             <button type="button" class="btn btn-white" data-action="close-modal">Cancel</button>
             <button type="button" class="btn btn-green" data-action="save-procedure-times" ${m.submitting ? "disabled" : ""}>
-              ${m.submitting ? "Saving..." : "✓ Save Procedure Times"}
+              ${m.submitting ? "Saving..." : "✓ Save Procedure & Practice Times"}
             </button>
           </div>
         </div>
@@ -1107,8 +1341,7 @@ export function renderModal(state) {
         : regularAll
             .map((b) => {
               const dur = normalizeDuration(b.durationMinutes);
-              const reasonText =
-                b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
+              const reasonText = formatBookingReasonText(b);
               return `
                 <tr>
                   <td class="tabular" style="white-space:nowrap;font-weight:700;">${escapeHtml(formatSlotRange(b.timeSlot, dur))}</td>
@@ -1147,8 +1380,7 @@ export function renderModal(state) {
               ${extrasAll
                 .map((b, idx) => {
                   const dur = normalizeDuration(b.durationMinutes);
-                  const reasonText =
-                    b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
+                  const reasonText = formatBookingReasonText(b);
                   return `
                     <tr>
                       <td class="tabular" style="white-space:nowrap;font-weight:800;color:var(--mtech-maroon);">#${idx + 1}</td>
@@ -1192,8 +1424,7 @@ export function renderModal(state) {
               ${meetingsAll
                 .map((b) => {
                   const dur = normalizeDuration(b.durationMinutes);
-                  const reasonText =
-                    b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
+                  const reasonText = formatBookingReasonText(b);
                   return `
                     <tr>
                       <td class="tabular" style="white-space:nowrap;font-weight:700;">${escapeHtml(formatSlotRange(b.timeSlot, dur))}</td>
@@ -1288,7 +1519,7 @@ export function renderModal(state) {
                 <div class="kv-row"><span>Student</span><strong>${escapeHtml(b.studentName)}</strong></div>
                 <div class="kv-row"><span>Date &amp; Slot</span><strong class="tabular">${escapeHtml(b.date)} · ${escapeHtml(slotDesc)}</strong></div>
                 <div class="kv-row"><span>Station</span><strong>${escapeHtml(b.station)}</strong></div>
-                <div class="kv-row"><span>Lab Skill</span><strong>${escapeHtml(b.visitReason)}</strong></div>
+                <div class="kv-row"><span>Lab Skill</span><strong>${escapeHtml(formatBookingReasonText(b))}</strong></div>
               </div>
             </div>
           </div>
@@ -1305,94 +1536,55 @@ export function renderModal(state) {
 
   // G. Coordinator Share Links & Codes Manager (All 5 Campuses / 9 Instructors / 16 Classes)
   if (m.type === "share-links") {
-    const origin = window.location.origin;
-    const campusCards = state.campuses
-      .map((campus, idx) => {
-        const list = state.instructors.filter((i) => i.campusId === campus.id);
-        const instHtml = list
-          .map((inst) => {
-            const instUrl = `${origin}/?inst=${encodeURIComponent(inst.accessToken || "")}`;
-            const classRows = (inst.classes || [])
-              .map((cls) => {
-                const studentUrl = `${origin}/?class=${encodeURIComponent(cls.studentToken || "")}`;
-                const busy = m.busyId === cls.id;
-                return `
-                  <div style="padding-top:6px;border-top:1px dashed #d4d4d8;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
-                      <span style="font-size:12px;font-weight:700;color:var(--text-primary);">Student Sign-Up · <span class="tabular">${escapeHtml(cls.label)}</span></span>
-                      <div style="display:flex;align-items:center;gap:6px;">
-                        <span style="font-size:11px;color:var(--text-muted);font-weight:600;">Class Code:</span>
-                        <span class="campus-badge tabular" style="font-size:12px;letter-spacing:0.05em;">${escapeHtml(cls.classCode || "")}</span>
-                        <button type="button" class="btn btn-white btn-sm" data-action="copy-text" data-copy-value="${escapeHtml(cls.classCode || "")}" data-copy-label="Class Code">Copy Code</button>
-                      </div>
-                    </div>
-                    <div class="share-link-row">
-                      <input type="text" class="link-input-readonly" readonly value="${escapeHtml(studentUrl)}" aria-label="Student direct link" />
-                      <button type="button" class="btn btn-white btn-sm" data-action="copy-text" data-copy-value="${escapeHtml(studentUrl)}" data-copy-label="Student Link">Copy Link</button>
-                      <button type="button" class="btn btn-danger-outline btn-sm" data-action="regenerate-token" data-token-type="class" data-target-id="${escapeHtml(cls.id)}" ${busy ? "disabled" : ""}>
-                        ${busy ? "..." : "↻ New Code"}
-                      </button>
-                    </div>
-                  </div>
-                `;
-              })
-              .join("");
-
-            const instBusy = m.busyId === inst.id;
-            return `
-              <div class="share-link-block">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                  <strong style="font-size:13.5px;color:var(--mtech-maroon);">${escapeHtml(inst.name)}</strong>
-                  <span class="shift-badge">${escapeHtml(inst.shiftLabel)} · ${inst.classes.length} ${inst.classes.length === 1 ? "Class" : "Classes"}</span>
-                </div>
-                <div>
-                  <div style="font-size:11.5px;font-weight:700;color:var(--text-secondary);margin-bottom:3px;">🔐 Private Instructor Link (No PIN required — scoped strictly to this instructor):</div>
-                  <div class="share-link-row">
-                    <input type="text" class="link-input-readonly" readonly value="${escapeHtml(instUrl)}" aria-label="Private instructor link" />
-                    <button type="button" class="btn btn-purple btn-sm" data-action="copy-text" data-copy-value="${escapeHtml(instUrl)}" data-copy-label="Instructor Link">Copy Instructor Link</button>
-                    <button type="button" class="btn btn-danger-outline btn-sm" data-action="regenerate-token" data-token-type="instructor" data-target-id="${escapeHtml(inst.id)}" ${instBusy ? "disabled" : ""}>
-                      ${instBusy ? "..." : "↻ Regenerate"}
-                    </button>
-                  </div>
-                </div>
-                ${classRows}
-              </div>
-            `;
-          })
-          .join("");
-
-        return `
-          <div class="ehr-card">
-            <div class="ehr-card-header ${idx % 2 === 1 ? "purple" : ""}">
-              <div class="ehr-card-title-group">
-                <span class="sec-num-badge">${String(idx + 1).padStart(2, "0")}</span>
-                <span class="ehr-card-title">${escapeHtml(campus.name)} Campus</span>
-              </div>
-              <span style="font-size:11.5px;color:var(--text-muted);">${list.length} Instructor${list.length === 1 ? "" : "s"}</span>
-            </div>
-            <div class="ehr-card-body">${instHtml}</div>
-          </div>
-        `;
-      })
-      .join("");
+    const campusFilter = m.campusFilter || "all";
+    const totalInstructors = state.instructors.length;
+    const campusPills = [
+      `<button type="button" class="proc-filter-pill ${campusFilter === "all" ? "active" : ""}" data-action="share-links-campus" data-campus-id="all">All Campuses (${totalInstructors})</button>`,
+      ...state.campuses.map((c) => {
+        const cnt = state.instructors.filter((i) => i.campusId === c.id).length;
+        return `<button type="button" class="proc-filter-pill ${campusFilter === c.id ? "active" : ""}" data-action="share-links-campus" data-campus-id="${escapeHtml(c.id)}">${escapeHtml(c.name)} (${cnt})</button>`;
+      }),
+    ].join("");
 
     return {
-      sizeClass: "wide",
+      sizeClass: "wide share-links-modal",
       html: `
         <div class="drawer-header">
           <div>
             <h2>Private Instructor Links &amp; Student Class Codes</h2>
-            <div class="drawer-header-sub">Each instructor and class is isolated — share only their assigned link or code</div>
+            <div class="drawer-header-sub">Filter by campus or search by instructor name · Each link is strictly scoped</div>
           </div>
           <button type="button" class="close-icon-btn" data-action="close-modal">✕</button>
         </div>
-        <div class="modal-body">
-          <div class="info-banner">
+        <div class="share-links-toolbar">
+          <div class="share-links-search-row">
+            <div class="proc-times-search-wrap" style="flex:1;">
+              <span class="procedure-search-icon" aria-hidden="true">🔍</span>
+              <input
+                id="shareLinksSearch"
+                type="search"
+                class="form-input procedure-search-input"
+                placeholder="Search instructor name, campus, shift, or class code..."
+                autocomplete="off"
+                value="${escapeHtml(m.searchQuery || "")}"
+                data-action="share-links-search"
+              />
+            </div>
+            <button type="button" class="btn btn-white btn-sm" data-action="copy-all-share-links" title="Copy all currently shown instructor & student links">
+              📋 Copy Shown Links
+            </button>
+          </div>
+          <div class="proc-filter-pills" id="shareLinksCampusPills">
+            ${campusPills}
+          </div>
+        </div>
+        <div class="modal-body share-links-scroll" id="shareLinksList">
+          <div class="info-banner" style="margin:0;">
             <div>
-              <strong>How Links Work:</strong> Send each instructor their <strong>Private Instructor Link</strong> (bookmarkable; sees only their own classes). Share the <strong>Student Direct Link</strong> or <strong>Class Code</strong> with students for same-day sign-up. Regenerating any link immediately revokes the old one.
+              <strong>How Links Work:</strong> Send each instructor their <strong>Private Instructor Link</strong> (no PIN needed; sees only their own classes). Share the <strong>Student Direct Link</strong> or <strong>Class Code</strong> with students for same-day sign-up.
             </div>
           </div>
-          ${campusCards}
+          ${renderShareLinksCards(state, m)}
         </div>
         <div class="drawer-footer">
           <span style="font-size:12px;color:var(--text-muted);">Keep Private Instructor Links confidential — do not post them to students.</span>
@@ -1483,8 +1675,7 @@ export function renderModal(state) {
       : b.isExtra
       ? `Extras Standby Queue (${dur} min)`
       : `${formatSlotRange(b.timeSlot, dur)} (${dur} min)`;
-    const reasonDisplay =
-      b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
+    const reasonDisplay = formatBookingReasonText(b);
 
     return {
       sizeClass: "narrow",
@@ -1570,8 +1761,7 @@ export function renderPrintSheet(state) {
     const rows = (r.bookings || [])
       .map((b) => {
         const dur = normalizeDuration(b.durationMinutes);
-        const reasonText =
-          b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
+        const reasonText = formatBookingReasonText(b);
         const slotText = b.isMeeting
           ? `1-on-1 · ${formatSlotRange(b.timeSlot, dur)}`
           : b.isExtra
@@ -1672,8 +1862,7 @@ export function renderPrintSheet(state) {
   const apptRows = regularAll
     .map((b) => {
       const dur = normalizeDuration(b.durationMinutes);
-      const reasonText =
-        b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
+      const reasonText = formatBookingReasonText(b);
       return `
         <tr>
           <td>${escapeHtml(formatSlotRange(b.timeSlot, dur))}</td>
@@ -1695,8 +1884,7 @@ export function renderPrintSheet(state) {
   const extraRows = extrasAll
     .map((b, idx) => {
       const dur = normalizeDuration(b.durationMinutes);
-      const reasonText =
-        b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
+      const reasonText = formatBookingReasonText(b);
       return `
         <tr>
           <td><strong>Extras #${idx + 1}</strong></td>
@@ -1718,8 +1906,7 @@ export function renderPrintSheet(state) {
   const meetingRows = meetingsAll
     .map((b) => {
       const dur = normalizeDuration(b.durationMinutes);
-      const reasonText =
-        b.visitReason === "Other" && b.customReason ? `Other: ${b.customReason}` : b.visitReason;
+      const reasonText = formatBookingReasonText(b);
       return `
         <tr>
           <td><strong>1-on-1 · ${escapeHtml(formatSlotRange(b.timeSlot, dur))}</strong></td>

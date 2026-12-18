@@ -19,6 +19,7 @@ export const VISIT_REASON_STYLES = {
   "Wound Care": "reason-amber",
   "Urinalysis / Strep Test": "reason-gold",
   "Skills Check-Off": "reason-emerald",
+  "General Practice": "reason-practice",
   "Other": "reason-indigo",
   "1-on-1 Check-In": "reason-meeting",
   "Procedure / Skill Review": "reason-teal",
@@ -62,6 +63,7 @@ export const PROCEDURE_SUGGESTED_DURATIONS = {
   "Health History": 20,
   "Newborn Screening": 20,
   "Skills Check-Off": 20,
+  "General Practice": 10,
   "Other": 10,
   "1-on-1 Check-In": 10,
   "Procedure / Skill Review": 10,
@@ -79,6 +81,8 @@ export const STATUS_STYLES = {
   "Completed": { pillClass: "completed", cardClass: "status-completed" },
   "No-Show": { pillClass: "noshow", cardClass: "status-noshow" },
 };
+
+export const GENERAL_PRACTICE_REASON = "General Practice";
 
 export const VISIT_REASONS = [
   "Administer Ear Drops",
@@ -202,6 +206,8 @@ export const VISIT_REASONS = [
   "Other",
 ];
 
+export const PRACTICE_REASONS = [GENERAL_PRACTICE_REASON, ...VISIT_REASONS];
+
 export const MEETING_TOPICS = [
   "1-on-1 Check-In",
   "Procedure / Skill Review",
@@ -270,6 +276,18 @@ export function getProcedureDuration(reason, customMap) {
     return normalizeDuration(customMap[reason]);
   }
   return getSuggestedDuration(reason);
+}
+
+export function getSuggestedPracticeDuration(reason) {
+  if (reason === GENERAL_PRACTICE_REASON) return 10;
+  return getSuggestedDuration(reason);
+}
+
+export function getPracticeDuration(reason, customPracticeMap) {
+  if (customPracticeMap && Object.prototype.hasOwnProperty.call(customPracticeMap, reason)) {
+    return normalizeDuration(customPracticeMap[reason]);
+  }
+  return getSuggestedPracticeDuration(reason);
 }
 
 export function getStatusMeta(status) {

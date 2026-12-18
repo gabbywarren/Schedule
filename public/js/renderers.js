@@ -4,6 +4,7 @@
  */
 
 import {
+  GENERAL_PRACTICE_REASON,
   STATIONS,
   STATUSES,
   getInitials,
@@ -56,6 +57,7 @@ function getDayBookings(state, date = state.selectedDate) {
       b.visitReason.toLowerCase().includes(query) ||
       (b.customReason || "").toLowerCase().includes(query) ||
       b.station.toLowerCase().includes(query) ||
+      (b.isPractice && "practice".includes(query)) ||
       (canViewNoShowReason && (b.noShowReason || "").toLowerCase().includes(query)) ||
       (b.notes || "").toLowerCase().includes(query)
     );
@@ -863,7 +865,17 @@ export function renderCoordinatorReportResults(state) {
                   title="Filter all 3-month sign-ups for ${escapeHtml(b.studentName)}"
                 >${escapeHtml(b.studentName)}</button>
               </td>
-              <td><span class="reason-badge ${reasonClass}">${escapeHtml(reasonText)}</span></td>
+              <td>
+                ${
+                  b.isPractice && b.visitReason !== GENERAL_PRACTICE_REASON
+                    ? `<span class="practice-badge" style="margin-right:4px;">🎯 Practice</span>`
+                    : ""
+                }<span class="reason-badge ${b.isPractice && b.visitReason === GENERAL_PRACTICE_REASON ? "reason-practice" : reasonClass}">${
+                  b.isPractice && b.visitReason === GENERAL_PRACTICE_REASON
+                    ? `🎯 ${escapeHtml(reasonText)}`
+                    : escapeHtml(reasonText)
+                }</span>
+              </td>
               <td style="white-space:nowrap;">${escapeHtml(b.station)}</td>
               <td>
                 <select
@@ -906,6 +918,10 @@ export function renderCoordinatorReportResults(state) {
       <div class="kpi-card slate">
         <span class="kpi-label">Regular Slots</span>
         <span class="kpi-value">${s.regularCount || 0}</span>
+      </div>
+      <div class="kpi-card practice">
+        <span class="kpi-label">Practice</span>
+        <span class="kpi-value">${s.practiceCount || 0}</span>
       </div>
       <div class="kpi-card">
         <span class="kpi-label">Extras Queue</span>
@@ -1104,6 +1120,8 @@ function renderCoordinatorAllSignUps(state) {
             <select id="coordListType" class="form-select" data-action="coord-filter-change" data-filter-field="listType">
               <option value="" ${r.listType === "" ? "selected" : ""}>All Sign-Up Types</option>
               <option value="regular" ${r.listType === "regular" ? "selected" : ""}>Regular Lab Slots Only</option>
+              <option value="procedures" ${r.listType === "procedures" ? "selected" : ""}>Procedures Only</option>
+              <option value="practice" ${r.listType === "practice" ? "selected" : ""}>Practice Only</option>
               <option value="extras" ${r.listType === "extras" ? "selected" : ""}>Extras Queue Only</option>
               <option value="meetings" ${r.listType === "meetings" ? "selected" : ""}>Instructor Meetings Only</option>
             </select>
@@ -1276,7 +1294,16 @@ function renderAppointmentCard(booking, isInstructor, canEditDate) {
       </div>
       <div class="appt-badges-row">
         <span class="duration-badge ${duration === 20 ? "dur-20" : duration === 15 ? "dur-15" : ""}">⏱ ${duration} min · ${escapeHtml(timeRangeLabel)}</span>
-        <span class="reason-badge ${reasonClass}">${escapeHtml(reasonDisplay)}</span>
+        ${
+          booking.isPractice && booking.visitReason !== GENERAL_PRACTICE_REASON
+            ? `<span class="practice-badge">🎯 Practice</span>`
+            : ""
+        }
+        <span class="reason-badge ${booking.isPractice && booking.visitReason === GENERAL_PRACTICE_REASON ? "reason-practice" : reasonClass}">${
+          booking.isPractice && booking.visitReason === GENERAL_PRACTICE_REASON
+            ? `🎯 ${escapeHtml(reasonDisplay)}`
+            : escapeHtml(reasonDisplay)
+        }</span>
         <span class="station-badge">🏥 ${escapeHtml(booking.station)}</span>
       </div>
       ${
@@ -1319,7 +1346,11 @@ function renderContinuationCard(booking) {
         <span class="station-badge">🏥 ${escapeHtml(booking.station)}</span>
       </div>
       <div style="font-size:11.5px;">
-        Started at <strong>${escapeHtml(formatTime12h(booking.timeSlot))}</strong> (${escapeHtml(timeRange)}) · ${escapeHtml(booking.visitReason)}
+        Started at <strong>${escapeHtml(formatTime12h(booking.timeSlot))}</strong> (${escapeHtml(timeRange)}) · ${
+          booking.isPractice && booking.visitReason !== GENERAL_PRACTICE_REASON
+            ? `🎯 Practice: ${escapeHtml(booking.visitReason)}`
+            : escapeHtml(booking.visitReason)
+        }
       </div>
     </div>
   `;
@@ -1364,7 +1395,16 @@ function renderExtraQueueCard(booking, queuePos, isInstructor, canEditDate) {
       </div>
       <div class="appt-badges-row">
         <span class="duration-badge ${duration === 20 ? "dur-20" : duration === 15 ? "dur-15" : ""}">⏱ ${duration} min · Standby</span>
-        <span class="reason-badge ${reasonClass}">${escapeHtml(reasonDisplay)}</span>
+        ${
+          booking.isPractice && booking.visitReason !== GENERAL_PRACTICE_REASON
+            ? `<span class="practice-badge">🎯 Practice</span>`
+            : ""
+        }
+        <span class="reason-badge ${booking.isPractice && booking.visitReason === GENERAL_PRACTICE_REASON ? "reason-practice" : reasonClass}">${
+          booking.isPractice && booking.visitReason === GENERAL_PRACTICE_REASON
+            ? `🎯 ${escapeHtml(reasonDisplay)}`
+            : escapeHtml(reasonDisplay)
+        }</span>
         <span class="station-badge">🏥 ${escapeHtml(booking.station)}</span>
       </div>
       ${
@@ -1742,7 +1782,7 @@ function renderInstructorSchedule(state) {
           canManage
             ? `
           <button type="button" class="btn btn-white" data-action="open-procedure-times">
-            ⏱ Procedure Times${state.customProcedureDurationCount > 0 ? ` (${state.customProcedureDurationCount})` : ""}
+            ⏱ Procedure &amp; Practice Times${(state.customProcedureDurationCount || 0) + (state.customPracticeDurationCount || 0) > 0 ? ` (${(state.customProcedureDurationCount || 0) + (state.customPracticeDurationCount || 0)})` : ""}
           </button>
           <button type="button" class="btn btn-white" data-action="open-instructor-share">
             📋 Student Link &amp; Code
@@ -1939,7 +1979,7 @@ export function renderBottomBar(state) {
     return `
       <div class="bottom-group">
         <button type="button" class="btn btn-white" data-action="open-procedure-times">
-          ⏱ Procedure Times
+          ⏱ Procedure &amp; Practice Times
         </button>
         <button type="button" class="btn btn-white" data-action="open-instructor-share">
           📋 Student Link &amp; Code
@@ -1983,7 +2023,7 @@ export function renderBottomBar(state) {
       </button>
       ${
         !inReport && inst
-          ? `<button type="button" class="btn btn-white" data-action="open-procedure-times">⏱ Procedure Times</button><button type="button" class="btn btn-purple" data-action="open-block-modal">Block Lab Time</button>`
+          ? `<button type="button" class="btn btn-white" data-action="open-procedure-times">⏱ Procedure &amp; Practice Times</button><button type="button" class="btn btn-purple" data-action="open-block-modal">Block Lab Time</button>`
           : ""
       }
     </div>

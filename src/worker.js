@@ -181,6 +181,9 @@ const VISIT_REASONS = Object.freeze([
   "Other",
 ]);
 
+const GENERAL_PRACTICE_REASON = "General Practice";
+const PRACTICE_REASONS = Object.freeze([GENERAL_PRACTICE_REASON, ...VISIT_REASONS]);
+
 const MEETING_TOPICS = Object.freeze([
   "1-on-1 Check-In",
   "Procedure / Skill Review",
@@ -312,6 +315,11 @@ function normalizeDuration(val) {
 
 function getDefaultProcedureDuration(visitReason) {
   return DEFAULT_PROCEDURE_DURATIONS[visitReason] || 10;
+}
+
+function getDefaultPracticeDuration(visitReason) {
+  if (visitReason === GENERAL_PRACTICE_REASON) return 10;
+  return getDefaultProcedureDuration(visitReason);
 }
 
 function getCoveredTicks(timeSlot, durationMinutes) {
@@ -678,6 +686,42 @@ async function getInstructorProcedureDuration(env, instructorId, visitReason) {
   return getDefaultProcedureDuration(visitReason);
 }
 
+async function loadInstructorPracticeDurations(env, instructorId) {
+  const { results } = await env.DB.prepare(
+    "SELECT visit_reason, duration_minutes FROM instructor_practice_durations WHERE instructor_id = ?"
+  )
+    .bind(instructorId)
+    .all();
+
+  const customOverrides = {};
+  for (const row of results || []) {
+    if (PRACTICE_REASONS.includes(row.visit_reason)) {
+      customOverrides[row.visit_reason] = normalizeDuration(row.duration_minutes);
+    }
+  }
+
+  const durations = {};
+  let customCount = 0;
+  for (const reason of PRACTICE_REASONS) {
+    const defDur = getDefaultPracticeDuration(reason);
+    const actual = customOverrides[reason] ?? defDur;
+    durations[reason] = actual;
+    if (actual !== defDur) customCount += 1;
+  }
+
+  return { durations, customOverrides, customCount };
+}
+
+async function getInstructorPracticeDuration(env, instructorId, visitReason) {
+  const row = await env.DB.prepare(
+    "SELECT duration_minutes FROM instructor_practice_durations WHERE instructor_id = ? AND visit_reason = ?"
+  )
+    .bind(instructorId, visitReason)
+    .first();
+  if (row) return normalizeDuration(row.duration_minutes);
+  return getDefaultPracticeDuration(visitReason);
+}
+
 function getPublicSettings(settingsMap) {
   const rawStations = Number(settingsMap.stations_per_slot);
   const stationsPerSlot = [1, 2, 3].includes(rawStations) ? rawStations : 1;
@@ -727,7 +771,7 @@ async function validateBookingRules(
       .bind(cls.id, date)
       .all(),
     env.DB.prepare(
-      "SELECT id, time_slot, duration_minutes, station, student_name, visit_reason, status, is_extra, is_meeting FROM bookings WHERE class_id = ? AND date = ?"
+      "SELECT id, time_slot, duration_minutes, station, student_name, visit_reason, status, is_extra, is_meeting, is_practice FROM bookings WHERE class_id = ? AND date = ?"
     )
       .bind(cls.id, date)
       .all(),
@@ -806,17 +850,22 @@ async function validateBookingRules(
   const activeIncomplete = studentBookings.find((b) => b.status !== "Completed");
 
   if (activeIncomplete) {
+    const activeLabel = activeIncomplete.is_practice
+      ? activeIncomplete.visit_reason === GENERAL_PRACTICE_REASON
+        ? GENERAL_PRACTICE_REASON
+        : `Practice: ${activeIncomplete.visit_reason}`
+      : activeIncomplete.visit_reason;
     if (activeIncomplete.is_extra) {
       return {
         ok: false,
         status: 409,
-        error: `${studentName} already has an active Extras Sign-Up (${activeIncomplete.visit_reason} — ${activeIncomplete.status}). Complete or cancel that entry before signing up again.`,
+        error: `${studentName} already has an active Extras Sign-Up (${activeLabel} — ${activeIncomplete.status}). Complete or cancel that entry before signing up again.`,
       };
     }
     return {
       ok: false,
       status: 409,
-      error: `${studentName} already has an active procedure at ${formatTime12h(activeIncomplete.time_slot)} (${activeIncomplete.visit_reason} — ${activeIncomplete.status}). You cannot sign up for a second slot or join the Extras list until your first procedure is marked Completed.`,
+      error: `${studentName} already has an active ${activeIncomplete.is_practice ? "practice" : "procedure"} slot at ${formatTime12h(activeIncomplete.time_slot)} (${activeLabel} — ${activeIncomplete.status}). You cannot sign up for a second slot or join the Extras list until your first slot is marked Completed.`,
     };
   }
 
@@ -946,6 +995,8 @@ async function handleBootstrap(request, env) {
     },
     meta: {
       visitReasons: VISIT_REASONS,
+      generalPracticeReason: GENERAL_PRACTICE_REASON,
+      practiceReasons: PRACTICE_REASONS,
       meetingTopics: MEETING_TOPICS,
       meetingStation: MEETING_STATION,
       stations: STATIONS,
@@ -1209,9 +1260,9 @@ async function handleGetSchedule(url, request, env) {
     endDate = today;
   }
 
-  const [bookingsRes, blocksRes, settingsMap, procDurInfo] = await Promise.all([
+  const [bookingsRes, blocksRes, settingsMap, procDurInfo, practiceDurInfo] = await Promise.all([
     env.DB.prepare(
-      `SELECT id, campus_id, instructor_id, class_id, date, time_slot, duration_minutes, is_extra, is_meeting,
+      `SELECT id, campus_id, instructor_id, class_id, date, time_slot, duration_minutes, is_extra, is_meeting, is_practice,
               student_name, visit_reason, custom_reason, station, status, no_show_reason, notes, created_at, updated_at
        FROM bookings
        WHERE class_id = ? AND date >= ? AND date <= ?
@@ -1229,6 +1280,7 @@ async function handleGetSchedule(url, request, env) {
       .all(),
     loadSettingsMap(env),
     loadInstructorProcedureDurations(env, cls.instructorId),
+    loadInstructorPracticeDurations(env, cls.instructorId),
   ]);
 
   const bookings = (bookingsRes.results || []).map((b) => ({
@@ -1241,6 +1293,7 @@ async function handleGetSchedule(url, request, env) {
     durationMinutes: normalizeDuration(b.duration_minutes),
     isExtra: Boolean(b.is_extra),
     isMeeting: Boolean(b.is_meeting),
+    isPractice: Boolean(b.is_practice),
     studentName: b.student_name,
     visitReason: b.visit_reason,
     customReason: b.custom_reason,
@@ -1272,6 +1325,8 @@ async function handleGetSchedule(url, request, env) {
     settings: getPublicSettings(settingsMap),
     procedureDurations: procDurInfo.durations,
     customProcedureDurationCount: procDurInfo.customCount,
+    practiceDurations: practiceDurInfo.durations,
+    customPracticeDurationCount: practiceDurInfo.customCount,
     bookings,
     blockedTimes,
   });
@@ -1289,6 +1344,7 @@ async function handleCreateBooking(request, env) {
     durationMinutes: rawDuration = 10,
     isExtra: rawIsExtra = false,
     isMeeting: rawIsMeeting = false,
+    isPractice: rawIsPractice = false,
     studentName,
     visitReason,
     customReason = "",
@@ -1311,25 +1367,32 @@ async function handleCreateBooking(request, env) {
 
   const isMeeting = Boolean(rawIsMeeting);
   const isExtra = isMeeting ? false : Boolean(rawIsExtra);
+  const isPractice = isMeeting ? false : Boolean(rawIsPractice);
 
   const trimmedName = String(studentName || "").trim().replace(/\s+/g, " ");
   if (!trimmedName || trimmedName.length > 120) {
     return errorResponse("Please enter the student's full name.");
   }
-  const allowedReasons = isMeeting ? MEETING_TOPICS : VISIT_REASONS;
+  const allowedReasons = isMeeting ? MEETING_TOPICS : isPractice ? PRACTICE_REASONS : VISIT_REASONS;
   if (!allowedReasons.includes(visitReason)) {
     return errorResponse(
-      isMeeting ? "Please select a valid Meeting Topic." : "Please select a valid Lab Skill / Visit Reason."
+      isMeeting
+        ? "Please select a valid Meeting Topic."
+        : isPractice
+        ? "Please select a valid Practice option (General Practice or a listed procedure)."
+        : "Please select a valid Lab Skill / Procedure."
     );
   }
 
-  // Strictly lock lab procedure duration to the instructor's configured setting (10, 15, or 20 min)
+  // Strictly lock lab procedure/practice duration to the instructor's configured setting (10, 15, or 20 min)
   let durationMinutes;
   if (isMeeting) {
     durationMinutes = Number(rawDuration);
     if (!MEETING_DURATIONS.includes(durationMinutes)) {
       return errorResponse("Instructor meeting duration must be 10 minutes or 20 minutes.");
     }
+  } else if (isPractice) {
+    durationMinutes = await getInstructorPracticeDuration(env, cls.instructorId, visitReason);
   } else {
     durationMinutes = await getInstructorProcedureDuration(env, cls.instructorId, visitReason);
   }
@@ -1377,9 +1440,9 @@ async function handleCreateBooking(request, env) {
   try {
     await env.DB.prepare(
       `INSERT INTO bookings (
-        id, campus_id, instructor_id, class_id, date, time_slot, duration_minutes, is_extra, is_meeting,
+        id, campus_id, instructor_id, class_id, date, time_slot, duration_minutes, is_extra, is_meeting, is_practice,
         student_name, visit_reason, custom_reason, station, status, notes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Scheduled', ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Scheduled', ?, ?, ?)`
     )
       .bind(
         id,
@@ -1391,6 +1454,7 @@ async function handleCreateBooking(request, env) {
         durationMinutes,
         isExtra ? 1 : 0,
         isMeeting ? 1 : 0,
+        isPractice ? 1 : 0,
         trimmedName,
         visitReason,
         trimmedCustom,
@@ -1434,6 +1498,7 @@ async function handleCreateBooking(request, env) {
         durationMinutes,
         isExtra,
         isMeeting,
+        isPractice,
         studentName: trimmedName,
         visitReason,
         customReason: trimmedCustom,
@@ -1469,6 +1534,7 @@ async function handleUpdateBooking(bookingId, request, env) {
 
   const isMeeting = body.isMeeting !== undefined ? Boolean(body.isMeeting) : Boolean(existing.is_meeting);
   const isExtra = isMeeting ? false : body.isExtra !== undefined ? Boolean(body.isExtra) : Boolean(existing.is_extra);
+  const isPractice = isMeeting ? false : body.isPractice !== undefined ? Boolean(body.isPractice) : Boolean(existing.is_practice);
   const date = body.date || existing.date;
   const timeSlot = isExtra ? "EXTRA" : (body.timeSlot || existing.time_slot);
   const studentName = String(body.studentName ?? existing.student_name).trim().replace(/\s+/g, " ");
@@ -1485,9 +1551,15 @@ async function handleUpdateBooking(bookingId, request, env) {
     );
   }
   if (!studentName || studentName.length > 120) return errorResponse("Student full name is required.");
-  const allowedReasons = isMeeting ? MEETING_TOPICS : VISIT_REASONS;
+  const allowedReasons = isMeeting ? MEETING_TOPICS : isPractice ? PRACTICE_REASONS : VISIT_REASONS;
   if (!allowedReasons.includes(visitReason)) {
-    return errorResponse(isMeeting ? "Invalid Meeting Topic." : "Invalid Lab Skill / Visit Reason.");
+    return errorResponse(
+      isMeeting
+        ? "Invalid Meeting Topic."
+        : isPractice
+        ? "Invalid Practice option."
+        : "Invalid Lab Skill / Procedure."
+    );
   }
 
   let durationMinutes;
@@ -1496,6 +1568,8 @@ async function handleUpdateBooking(bookingId, request, env) {
     if (!MEETING_DURATIONS.includes(durationMinutes)) {
       return errorResponse("Instructor meeting duration must be 10 minutes or 20 minutes.");
     }
+  } else if (isPractice) {
+    durationMinutes = await getInstructorPracticeDuration(env, cls.instructorId, visitReason);
   } else {
     durationMinutes = await getInstructorProcedureDuration(env, cls.instructorId, visitReason);
   }
@@ -1531,7 +1605,7 @@ async function handleUpdateBooking(bookingId, request, env) {
   try {
     await env.DB.prepare(
       `UPDATE bookings
-       SET campus_id = ?, instructor_id = ?, class_id = ?, date = ?, time_slot = ?, duration_minutes = ?, is_extra = ?, is_meeting = ?,
+       SET campus_id = ?, instructor_id = ?, class_id = ?, date = ?, time_slot = ?, duration_minutes = ?, is_extra = ?, is_meeting = ?, is_practice = ?,
            student_name = ?, visit_reason = ?, custom_reason = ?, station = ?, notes = ?, updated_at = ?
        WHERE id = ?`
     )
@@ -1544,6 +1618,7 @@ async function handleUpdateBooking(bookingId, request, env) {
         durationMinutes,
         isExtra ? 1 : 0,
         isMeeting ? 1 : 0,
+        isPractice ? 1 : 0,
         studentName,
         visitReason,
         customReason,
@@ -1571,6 +1646,7 @@ async function handleUpdateBooking(bookingId, request, env) {
       durationMinutes,
       isExtra,
       isMeeting,
+      isPractice,
       studentName,
       visitReason,
       customReason,
@@ -1757,10 +1833,14 @@ async function handleCoordinatorBookings(url, request, env) {
     whereParts.push("b.is_extra = 1");
   } else if (listType === "meetings") {
     whereParts.push("b.is_meeting = 1");
+  } else if (listType === "practice") {
+    whereParts.push("b.is_practice = 1 AND b.is_meeting = 0");
+  } else if (listType === "procedures") {
+    whereParts.push("b.is_practice = 0 AND b.is_meeting = 0");
   }
 
   const sql = `
-    SELECT b.id, b.campus_id, b.instructor_id, b.class_id, b.date, b.time_slot, b.duration_minutes, b.is_extra, b.is_meeting,
+    SELECT b.id, b.campus_id, b.instructor_id, b.class_id, b.date, b.time_slot, b.duration_minutes, b.is_extra, b.is_meeting, b.is_practice,
            b.student_name, b.visit_reason, b.custom_reason, b.station, b.status, b.no_show_reason, b.notes, b.created_at, b.updated_at,
            i.name AS instructor_name
     FROM bookings b
@@ -1788,6 +1868,7 @@ async function handleCoordinatorBookings(url, request, env) {
       durationMinutes: normalizeDuration(b.duration_minutes),
       isExtra: Boolean(b.is_extra),
       isMeeting: Boolean(b.is_meeting),
+      isPractice: Boolean(b.is_practice),
       studentName: b.student_name,
       visitReason: b.visit_reason,
       customReason: b.custom_reason,
@@ -1829,6 +1910,7 @@ async function handleCoordinatorBookings(url, request, env) {
         b.instructorName.toLowerCase().includes(q) ||
         b.campusName.toLowerCase().includes(q) ||
         b.station.toLowerCase().includes(q) ||
+        (b.isPractice && "practice".includes(q)) ||
         (b.noShowReason || "").toLowerCase().includes(q) ||
         (b.notes || "").toLowerCase().includes(q)
     );
@@ -1839,6 +1921,7 @@ async function handleCoordinatorBookings(url, request, env) {
     total: bookings.length,
     uniqueStudents,
     regularCount: bookings.filter((b) => !b.isExtra && !b.isMeeting).length,
+    practiceCount: bookings.filter((b) => b.isPractice && !b.isMeeting).length,
     extrasCount: bookings.filter((b) => b.isExtra).length,
     meetingsCount: bookings.filter((b) => b.isMeeting).length,
     scheduledCount: bookings.filter((b) => b.status === "Scheduled").length,
@@ -2085,11 +2168,16 @@ async function handleGetInstructorProcedureDurations(instructorId, request, env)
   if (!allowed) {
     return errorResponse("Access denied: you can only view procedure times for your assigned schedule.", 403);
   }
-  const info = await loadInstructorProcedureDurations(env, instructorId);
+  const [info, practiceInfo] = await Promise.all([
+    loadInstructorProcedureDurations(env, instructorId),
+    loadInstructorPracticeDurations(env, instructorId),
+  ]);
   return jsonResponse({
     instructorId,
     durations: info.durations,
     customCount: info.customCount,
+    practiceDurations: practiceInfo.durations,
+    practiceCustomCount: practiceInfo.customCount,
     allowedDurations: ALLOWED_DURATIONS,
   });
 }
@@ -2111,12 +2199,29 @@ async function handleUpdateInstructorProcedureDurations(instructorId, request, e
   const body = await readJsonBody(request);
   if (!body) return errorResponse("Invalid JSON body.");
 
+  const target = body.target === "practice" ? "practice" : body.target === "both" ? "both" : "procedure";
+
   if (body.resetDefaults === true) {
-    await env.DB.prepare("DELETE FROM instructor_procedure_durations WHERE instructor_id = ?")
-      .bind(instructorId)
-      .run();
-    const info = await loadInstructorProcedureDurations(env, instructorId);
-    return jsonResponse({ ok: true, instructorId, durations: info.durations, customCount: info.customCount });
+    const stmts = [];
+    if (target === "procedure" || target === "both") {
+      stmts.push(env.DB.prepare("DELETE FROM instructor_procedure_durations WHERE instructor_id = ?").bind(instructorId));
+    }
+    if (target === "practice" || target === "both") {
+      stmts.push(env.DB.prepare("DELETE FROM instructor_practice_durations WHERE instructor_id = ?").bind(instructorId));
+    }
+    if (stmts.length > 0) await env.DB.batch(stmts);
+    const [info, practiceInfo] = await Promise.all([
+      loadInstructorProcedureDurations(env, instructorId),
+      loadInstructorPracticeDurations(env, instructorId),
+    ]);
+    return jsonResponse({
+      ok: true,
+      instructorId,
+      durations: info.durations,
+      customCount: info.customCount,
+      practiceDurations: practiceInfo.durations,
+      practiceCustomCount: practiceInfo.customCount,
+    });
   }
 
   const nowIso = new Date().toISOString();
@@ -2124,62 +2229,128 @@ async function handleUpdateInstructorProcedureDurations(instructorId, request, e
   if (body.setAll !== undefined) {
     const dur = Number(body.setAll);
     if (!ALLOWED_DURATIONS.includes(dur)) {
-      return errorResponse("Procedure duration must be 10, 15, or 20 minutes.");
+      return errorResponse("Duration must be 10, 15, or 20 minutes.");
     }
-    const stmts = [
-      env.DB.prepare("DELETE FROM instructor_procedure_durations WHERE instructor_id = ?").bind(instructorId),
-    ];
-    for (const reason of VISIT_REASONS) {
-      if (dur !== getDefaultProcedureDuration(reason)) {
+    const stmts = [];
+    if (target === "procedure" || target === "both") {
+      stmts.push(env.DB.prepare("DELETE FROM instructor_procedure_durations WHERE instructor_id = ?").bind(instructorId));
+      for (const reason of VISIT_REASONS) {
+        if (dur !== getDefaultProcedureDuration(reason)) {
+          stmts.push(
+            env.DB.prepare(
+              `INSERT INTO instructor_procedure_durations (instructor_id, visit_reason, duration_minutes, updated_at)
+               VALUES (?, ?, ?, ?)`
+            ).bind(instructorId, reason, dur, nowIso)
+          );
+        }
+      }
+    }
+    if (target === "practice" || target === "both") {
+      stmts.push(env.DB.prepare("DELETE FROM instructor_practice_durations WHERE instructor_id = ?").bind(instructorId));
+      for (const reason of PRACTICE_REASONS) {
+        if (dur !== getDefaultPracticeDuration(reason)) {
+          stmts.push(
+            env.DB.prepare(
+              `INSERT INTO instructor_practice_durations (instructor_id, visit_reason, duration_minutes, updated_at)
+               VALUES (?, ?, ?, ?)`
+            ).bind(instructorId, reason, dur, nowIso)
+          );
+        }
+      }
+    }
+    if (stmts.length > 0) await env.DB.batch(stmts);
+    const [info, practiceInfo] = await Promise.all([
+      loadInstructorProcedureDurations(env, instructorId),
+      loadInstructorPracticeDurations(env, instructorId),
+    ]);
+    return jsonResponse({
+      ok: true,
+      instructorId,
+      durations: info.durations,
+      customCount: info.customCount,
+      practiceDurations: practiceInfo.durations,
+      practiceCustomCount: practiceInfo.customCount,
+    });
+  }
+
+  const hasDurations = body.durations && typeof body.durations === "object";
+  const hasPracticeDurations = body.practiceDurations && typeof body.practiceDurations === "object";
+  if (!hasDurations && !hasPracticeDurations) {
+    return errorResponse("Provide a durations map, practiceDurations map, setAll value, or resetDefaults flag.");
+  }
+
+  const stmts = [];
+  if (hasDurations) {
+    for (const [reason, rawDur] of Object.entries(body.durations)) {
+      if (!VISIT_REASONS.includes(reason)) {
+        return errorResponse(`Unknown procedure: ${reason}`);
+      }
+      const dur = Number(rawDur);
+      if (!ALLOWED_DURATIONS.includes(dur)) {
+        return errorResponse(`Duration for "${reason}" must be 10, 15, or 20 minutes.`);
+      }
+      if (dur === getDefaultProcedureDuration(reason)) {
+        stmts.push(
+          env.DB.prepare(
+            "DELETE FROM instructor_procedure_durations WHERE instructor_id = ? AND visit_reason = ?"
+          ).bind(instructorId, reason)
+        );
+      } else {
         stmts.push(
           env.DB.prepare(
             `INSERT INTO instructor_procedure_durations (instructor_id, visit_reason, duration_minutes, updated_at)
-             VALUES (?, ?, ?, ?)`
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(instructor_id, visit_reason)
+             DO UPDATE SET duration_minutes = excluded.duration_minutes, updated_at = excluded.updated_at`
           ).bind(instructorId, reason, dur, nowIso)
         );
       }
     }
-    await env.DB.batch(stmts);
-    const info = await loadInstructorProcedureDurations(env, instructorId);
-    return jsonResponse({ ok: true, instructorId, durations: info.durations, customCount: info.customCount });
   }
 
-  if (!body.durations || typeof body.durations !== "object") {
-    return errorResponse("Provide a durations map, setAll value, or resetDefaults flag.");
-  }
-
-  const stmts = [];
-  for (const [reason, rawDur] of Object.entries(body.durations)) {
-    if (!VISIT_REASONS.includes(reason)) {
-      return errorResponse(`Unknown procedure: ${reason}`);
-    }
-    const dur = Number(rawDur);
-    if (!ALLOWED_DURATIONS.includes(dur)) {
-      return errorResponse(`Duration for "${reason}" must be 10, 15, or 20 minutes.`);
-    }
-    if (dur === getDefaultProcedureDuration(reason)) {
-      stmts.push(
-        env.DB.prepare(
-          "DELETE FROM instructor_procedure_durations WHERE instructor_id = ? AND visit_reason = ?"
-        ).bind(instructorId, reason)
-      );
-    } else {
-      stmts.push(
-        env.DB.prepare(
-          `INSERT INTO instructor_procedure_durations (instructor_id, visit_reason, duration_minutes, updated_at)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT(instructor_id, visit_reason)
-           DO UPDATE SET duration_minutes = excluded.duration_minutes, updated_at = excluded.updated_at`
-        ).bind(instructorId, reason, dur, nowIso)
-      );
+  if (hasPracticeDurations) {
+    for (const [reason, rawDur] of Object.entries(body.practiceDurations)) {
+      if (!PRACTICE_REASONS.includes(reason)) {
+        return errorResponse(`Unknown practice option: ${reason}`);
+      }
+      const dur = Number(rawDur);
+      if (!ALLOWED_DURATIONS.includes(dur)) {
+        return errorResponse(`Practice duration for "${reason}" must be 10, 15, or 20 minutes.`);
+      }
+      if (dur === getDefaultPracticeDuration(reason)) {
+        stmts.push(
+          env.DB.prepare(
+            "DELETE FROM instructor_practice_durations WHERE instructor_id = ? AND visit_reason = ?"
+          ).bind(instructorId, reason)
+        );
+      } else {
+        stmts.push(
+          env.DB.prepare(
+            `INSERT INTO instructor_practice_durations (instructor_id, visit_reason, duration_minutes, updated_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(instructor_id, visit_reason)
+             DO UPDATE SET duration_minutes = excluded.duration_minutes, updated_at = excluded.updated_at`
+          ).bind(instructorId, reason, dur, nowIso)
+        );
+      }
     }
   }
 
   if (stmts.length > 0) {
     await env.DB.batch(stmts);
   }
-  const info = await loadInstructorProcedureDurations(env, instructorId);
-  return jsonResponse({ ok: true, instructorId, durations: info.durations, customCount: info.customCount });
+  const [info, practiceInfo] = await Promise.all([
+    loadInstructorProcedureDurations(env, instructorId),
+    loadInstructorPracticeDurations(env, instructorId),
+  ]);
+  return jsonResponse({
+    ok: true,
+    instructorId,
+    durations: info.durations,
+    customCount: info.customCount,
+    practiceDurations: practiceInfo.durations,
+    practiceCustomCount: practiceInfo.customCount,
+  });
 }
 
 /* ---------------- Main Worker Export ---------------- */
